@@ -1185,7 +1185,7 @@ const MAIN_REF = /^(V?[12]|VU|U)$/i;
  * Vitesses de la bande : `kmh` y est la vitesse des voies principales (`main_kmh`) quand l'API la dit, sinon la plus forte
  * vitesse de la section. Les autres vitesses restent dans le tableau.
  *
- * @template {{ kmh: number, main_kmh?: number|null }} T
+ * @template {{ pk_from_m: number, pk_to_m: number, tracks?: string[]|null, kmh: number, main_kmh?: number|null }} T
  * @param {T[]} speeds
  * @returns {T[]}
  */
