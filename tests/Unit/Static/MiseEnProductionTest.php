@@ -203,4 +203,35 @@ class MiseEnProductionTest extends TestCase
         $this->assertMatchesRegularExpression('/^ssl_stapling off;$/m', $tls);
         $this->assertDoesNotMatchRegularExpression('/^ssl_stapling on;$/m', $tls);
     }
+
+    public function test_root_reads_the_repository_of_the_deploy_account_and_waits_for_slow_starts(): void
+    {
+        $script = self::script();
+
+        // Root lit un dépôt qui appartient à vffdeploy : git refuse sans safe.directory (« dubious ownership »).
+        $this->assertStringContainsString('git -c safe.directory="$VFF_DIR" -C "$VFF_DIR" rev-parse --git-dir', $script);
+        // Socket PHP-FPM, port de Reverb et unités de type simple : un instant après le démarrage, pas aussitôt.
+        $this->assertMatchesRegularExpression('/while \[ ! -S "\/run\/php\/php\$PHP_VERSION-fpm-vff\.sock" \]/', $script);
+        $this->assertMatchesRegularExpression('/while \[ -z "\$lignes" \] && appliquer/', $script);
+        $this->assertMatchesRegularExpression('/systemctl enable --now "\$1"\n\s+#[^\n]*\n\s+#[^\n]*\n\s+sleep 2/', $script);
+    }
+
+    public function test_the_restore_test_role_can_write_the_extension_tables_of_template1(): void
+    {
+        // pg_restore sous vff_backup : « permission denied for table spatial_ref_sys » sans ce droit (jour J).
+        $script = self::script();
+        $this->assertStringContainsString('for schema in public topology tiger; do', $script);
+        $this->assertStringContainsString("has_table_privilege('vff_backup'", $script);
+        $this->assertStringContainsString('grant select, insert, update, delete on all tables in schema', $script);
+    }
+
+    public function test_no_package_php_opcache_is_asked_for_and_corepack_is_installed_by_npm(): void
+    {
+        // PHP 8.5 : OPcache est dans php8.5-common, le paquet php8.5-opcache n'existe plus ; Node 26 sans corepack.
+        $this->assertStringNotContainsString('php8.5-opcache', self::doc());
+        $this->assertStringNotContainsString('redis,opcache}', self::script());
+        $this->assertStringContainsString('npm install -g corepack', self::doc());
+        // artisan key:generate avant composer install échoue (pas de vendor) : la clé se génère avec openssl.
+        $this->assertStringNotContainsString('sudo -u vffdeploy php /srv/vff/artisan key:generate', self::doc());
+    }
 }

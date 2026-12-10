@@ -72,7 +72,7 @@ on passe à la suivante qui ne dépend pas d'elle (indiqué).
 | 15 | Fond de carte (archive arrivée ?), `.env`, `config:cache`, `--verifier --etape fond-de-carte` | 15 | 14 et l'archive | rien |
 | 16 | `--appliquer --etape commons` | 16 | 14 | rien |
 | 17 | `sudo -u vff php artisan vff:warm-tiles` (zooms 0 à 6, toutes les ères), puis la vérification du cache `X-Cache-Status` (`docs/DEPLOIEMENT-NGINX.md`) | 14 | 14, 16 | rien |
-| 18 | `--verifier --etape entetes`, `deploy/bin/verify-production.sh` | 18 | 14 | rien |
+| 18 | `--verifier --etape entetes`, puis `HEALTH_TOKEN=… REVERB_APP_KEY=… deploy/bin/verify-production.sh` (variables obligatoires ; l'étape `entetes` ne le lance seule que si `HEALTH_TOKEN` est déjà dans `.env` : à refaire après la ligne 20) | 18 | 14 | rien |
 | 19 | Messagerie : MX, SPF, DKIM, DMARC, CAA chez Infomaniak, courriels d'essai vers `contact@` et `privacy@`, MAIL_* définitifs puis `config:cache` | 19 | 7 et les éléments Hetzner | accès DNS, éléments Hetzner de la veille |
 | 20 | Suivi : GlitchTip, Kener, jetons (`HEALTH_TOKEN`, DSN) | 17 | 14 | adresse de l'autre machine ; peut se faire le lendemain sans bloquer l'ouverture |
 | 21 | `sudo deploy/bin/mise-en-production.sh --verifier` (« Tout est en place »), `sudo systemctl start vff-restore-test.service` | fin | tout | rien |
@@ -105,15 +105,17 @@ compte `vff` pour les processus, `vffdeploy` pour le code, `vffbackup` pour la s
 
 ## 1. Prérequis logiciels (`prerequis`)
 
-PHP 8.5 vient du dépôt `packages.sury.org`, PostgreSQL 18 de `apt.postgresql.org` (Debian 13 fournit PHP 8.4 et
+PHP 8.5 vient du dépôt `packages.sury.org` (OPcache est compris dans `php8.5-common` : il n'existe plus de paquet
+séparé pour lui), PostgreSQL 18 de `apt.postgresql.org` (Debian 13 fournit PHP 8.4 et
 PostgreSQL 17), Node 26 de nodejs.org ou NodeSource ; Valkey est dans Debian.
 
 ```bash
 sudo apt install nginx certbot git curl unzip restic bind9-dnsutils poppler-utils \
     php8.5-fpm php8.5-cli php8.5-pgsql php8.5-intl php8.5-zip php8.5-bcmath php8.5-gd php8.5-mbstring \
-    php8.5-xml php8.5-curl php8.5-redis php8.5-opcache \
+    php8.5-xml php8.5-curl php8.5-redis \
     postgresql-18 postgresql-18-postgis-3 postgresql-client-18 valkey-server
-# Composer 2 (https://getcomposer.org/download/), Node 26 puis : sudo corepack enable pnpm
+# Composer 2 (https://getcomposer.org/download/), Node 26 (nodejs.org), puis pnpm : Node 26 ne livre plus corepack,
+# d'où : sudo npm install -g corepack && sudo corepack enable pnpm
 ```
 
 - Contrôle : `sudo deploy/bin/mise-en-production.sh --verifier --etape prerequis` sans ligne `MANQUE`.
@@ -259,7 +261,9 @@ sudo deploy/bin/mise-en-production.sh --appliquer --etape valkey
 sudo install -d -o vffdeploy -g vff -m 2750 /srv/vff
 sudo -u vffdeploy git clone https://github.com/UnxWares/VFF-Project.git /srv/vff
 sudo -u vffdeploy cp /srv/vff/.env.example /srv/vff/.env
-sudo -u vffdeploy php /srv/vff/artisan key:generate     # une seule fois : changer la clé déconnecte tout le monde
+# APP_KEY AVANT le premier composer install : `artisan key:generate` ne marche pas encore (pas de vendor/), et le
+# script exige une clé renseignée. Une seule fois : changer la clé déconnecte tout le monde.
+sudo -u vffdeploy sed -i "s|^APP_KEY=.*|APP_KEY=base64:$(openssl rand -base64 32)|" /srv/vff/.env
 sudo -e /srv/vff/.env                                    # valeurs ci-dessous
 cd /srv/vff && sudo deploy/bin/mise-en-production.sh --appliquer --etape application
 ```
@@ -503,7 +507,7 @@ reconstruit toutes les dix minutes et élague le cache chaque heure (`vff:common
    `deploy/nginx/optional/suivi.conf.example` dans `/etc/nginx/conf.d/`, `sudo nginx -t`, `sudo systemctl reload nginx`,
    et `sudo certbot reconfigure --cert-name erreurs.vff-project.org --webroot -w /var/www/acme`.
 4. `.env` de VFF : `HEALTH_TOKEN=$(openssl rand -hex 32)` (même valeur dans `VFF_HEALTH_TOKEN` de Kener),
-   `SENTRY_LARAVEL_DSN=<DSN>`, `SENTRY_SAMPLE_RATE=0.5`, `APP_VERSION=$(git -C /srv/vff describe --tags --always)` ;
+   `SENTRY_LARAVEL_DSN=<DSN>`, `SENTRY_SAMPLE_RATE=0.5`, `APP_VERSION=$(sudo -u vffdeploy git -C /srv/vff describe --tags --always)` (git refuse un dépôt d'un autre propriétaire : « dubious ownership ») ;
    puis `config:cache`.
 5. Moniteurs de Kener : le tableau de `docs/SUIVI-PRODUCTION.md` (site, santé détaillée, API, GraphQL, tuiles, fond
    de carte, certificat), plus deux moniteurs « push » pour la sauvegarde (26 h) et l'essai de restauration
