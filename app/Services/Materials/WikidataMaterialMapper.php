@@ -188,6 +188,14 @@ final readonly class WikidataMaterialMapper
                 $electrification[] = ['label' => $label($c['v']), 'wikidata_id' => $c['v']];
             }
         }
+        // Systèmes d'alimentation que Wikidata ne donne pas (P930 absent) : relevé à la main de l'infobox de l'article, dont la
+        // partie « Caractéristique technique » n'est pas lue (Z 27500 : sans eux, la série passait pour thermique dans le tracé
+        // des relations, et Nantes - Rennes passait par Châteaubriant, non électrifiée).
+        $systems = MaterialDateSupplements::for($qid, 'electrification');
+        if ($electrification === [] && $systems !== null && is_array($systems['value'])) {
+            $electrification = $systems['value'];
+            $filled['electrification'] = ['source' => 'wikipedia', 'ref' => $systems['source'], 'revid' => $systems['revid'], 'quote' => $systems['quote'], 'basis' => $systems['basis']];
+        }
         $gauges = [];
         foreach ($claims['P1064'] ?? [] as $c) {
             if (is_string($c['v'])) {

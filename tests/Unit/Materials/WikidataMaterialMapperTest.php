@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Materials;
 
+use App\Services\Materials\LineMaterialLinker;
 use App\Services\Materials\WikidataMaterialMapper;
 use App\Services\Materials\WikidataMaterialRules;
 use App\Services\Materials\WikidataMaterialSource;
@@ -383,6 +384,26 @@ class WikidataMaterialMapperTest extends TestCase
 
         $other = $this->mapper->map('Q746572', $entity, ['Q625151'], self::LABELS, [], []);
         $this->assertNull($other['in_service_from'], 'une autre série n\'est pas touchée');
+    }
+
+    /**
+     * Systèmes d'alimentation absents de Wikidata (Z 27500, Q822918, sans P930) : relevés à la main dans l'infobox de
+     * l'article, avec leur citation. La série devient électrique pour le tracé des relations ; Wikidata passe avant.
+     */
+    public function test_hand_read_power_systems_fill_a_missing_electrification(): void
+    {
+        $sheet = $this->mapper->map('Q822918', $this->bb15000(['P930' => []]), ['Q625151'], self::LABELS, [], []);
+        $this->assertSame(['Q21253457', 'Q106530439'], array_column($sheet['electrification'] ?? [], 'wikidata_id'));
+        $this->assertSame('Z 27500', $sheet['provenance']['electrification']['ref']);
+        $this->assertSame(241011837, $sheet['provenance']['electrification']['revid']);
+        $this->assertTrue(LineMaterialLinker::isElectricOnly('automotrice', $sheet['electrification']));
+
+        $withWikidata = $this->mapper->map('Q822918', $this->bb15000(), ['Q625151'], self::LABELS, [], []);
+        $this->assertSame(['Q106530439'], array_column($withWikidata['electrification'] ?? [], 'wikidata_id'), 'Wikidata passe avant le relevé');
+        $this->assertSame('Q822918#P930', $withWikidata['provenance']['electrification']['ref']);
+
+        $other = $this->mapper->map('Q746572', $this->bb15000(['P930' => []]), ['Q625151'], self::LABELS, [], []);
+        $this->assertNull($other['electrification'], 'une autre série n\'est pas touchée');
     }
 
     /** Valeur relevée dans l'article d'une autre édition de Wikipédia : la provenance garde la langue, pour le permalien. */

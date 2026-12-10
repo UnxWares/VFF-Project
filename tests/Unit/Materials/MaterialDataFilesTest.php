@@ -127,7 +127,7 @@ class MaterialDataFilesTest extends TestCase
         $seen = [];
         foreach (self::dateSupplements() as $i => $r) {
             $where = "valeur {$i} ({$r['material']} {$r['field']})";
-            $this->assertContains($r['field'], ['in_service_from', 'in_service_to', 'units_built', 'builder'], $where);
+            $this->assertContains($r['field'], ['in_service_from', 'in_service_to', 'units_built', 'builder', 'electrification'], $where);
             $this->assertContains($r['lang'] ?? 'fr', ['fr', 'en', 'de', 'it', 'nl'], "{$where} : langue de l'article");
             foreach (['basis', 'source', 'quote'] as $key) {
                 $this->assertNotSame('', trim((string) $r[$key]), "{$where} : {$key}");
@@ -148,6 +148,7 @@ class MaterialDataFilesTest extends TestCase
         }
         $this->assertSame(2004, $by['Q847148']['in_service_from'], 'B 81500 : première rame livrée le 6/02/2004');
         $this->assertSame(2005, $by['Q822918']['in_service_from'], 'Z 27500');
+        $this->assertSame(['Q21253457', 'Q106530439'], array_column($by['Q822918']['electrification'], 'wikidata_id'), 'Z 27500 : 1,5 kV continu et 25 kV 50 Hz');
         $this->assertSame(40, $by['Q120253257']['units_built'], 'Z 56600');
         $this->assertSame(27, $by['Q137669875']['units_built'], 'Z 56800');
         $this->assertSame(2024, $by['Q137669875']['in_service_from'], 'Z 56800');
@@ -170,6 +171,16 @@ class MaterialDataFilesTest extends TestCase
             if ($r['field'] === 'units_built') {
                 $this->assertIsInt($r['value'], $where);
                 $this->assertGreaterThan(0, $r['value'], $where);
+            }
+            if ($r['field'] === 'electrification') {
+                // Systèmes comme les déclarations P930 : un libellé qui dit la tension (lue par MaterialTractionRule).
+                $this->assertIsList($r['value'], $where);
+                $this->assertNotSame([], $r['value'], $where);
+                foreach ($r['value'] as $system) {
+                    $this->assertSame(['label', 'wikidata_id'], array_keys($system), $where);
+                    $this->assertMatchesRegularExpression('/^Q[1-9]\d{0,9}$/', $system['wikidata_id'], $where);
+                    $this->assertMatchesRegularExpression('/\d\s*(?:k?V)\b/u', $system['label'], "{$where} : tension");
+                }
             }
             $by[$r['material']][$r['field']] = $r['value'];
         }
