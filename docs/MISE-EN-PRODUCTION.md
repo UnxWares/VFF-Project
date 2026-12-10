@@ -31,6 +31,64 @@ Règle de prudence (incident du 28/10/2026), valable pour chaque commande de ce 
 `rsync --delete` (ni aucune option de suppression de rsync), de `rm -r`, de `find -delete`, ni de `mv` en masse vers
 un chemin construit à partir d'une variable. Un retour arrière **renomme** ou **désactive**, il ne supprime pas.
 
+## Jour J : l'ordre exact des commandes
+
+Cette section est la liste de contrôle du jour de la mise en ligne ; les numéros renvoient aux étapes plus bas, qui
+donnent le détail, le contrôle et le retour arrière. Rien n'est encore fourni : ni le serveur, ni la messagerie
+Hetzner (`contact@`, `privacy@`, relais SMTP), ni l'accès DNS chez Infomaniak, ni le compartiment Infomaniak Swiss
+Backup. La colonne « Baptiste fournit » dit ce qu'il faut avoir en main AVANT l'étape ; sans cela, l'étape attend et
+on passe à la suivante qui ne dépend pas d'elle (indiqué).
+
+### La veille
+
+| Quand | Action | Baptiste fournit |
+| --- | --- | --- |
+| La veille | Chez Infomaniak : noter les valeurs DNS actuelles, baisser le TTL à 300 s | accès au gestionnaire DNS |
+| La veille | Commander ou ouvrir le serveur Debian 13 (ports 80 et 443 ouverts, SSH), cloner le dépôt dans `/srv/vff` | IPv4 et IPv6 du serveur, accès `sudo` |
+| La veille | Créer le compartiment Swiss Backup dédié, avec une clé d'écriture seule ; ranger la phrase de passe restic dans le coffre | endpoint S3, nom du compartiment, `AWS_ACCESS_KEY_ID` et `AWS_SECRET_ACCESS_KEY` |
+| La veille | Chez Hetzner : créer les boîtes `contact@vff-project.org` et `privacy@vff-project.org`, relever le relais d'envoi (SMTP), le serveur de réception (MX), le sélecteur et la clé DKIM, le mécanisme SPF | tout ce qui précède |
+| La veille | Poste : chaîne d'applications du jour terminée, puis `deploy/bin/preparer-dump-production.sh ~/vff-production.dump` (étape 4), et `scp` du dump | rien |
+| La veille | Poste : copie de l'archive du fond de carte (6 Go), en tâche de fond : `rsync -a --partial` (étape 15, reprise possible, sans option de suppression) | rien |
+| La veille | Autre machine pour Kener (étape 17) : son adresse | adresse de la machine de Kener |
+
+### Le jour, dans l'ordre
+
+| # | Commande ou action | Étape | Dépend de | Baptiste fournit à ce moment |
+| --- | --- | --- | --- | --- |
+| 1 | DNS : A et AAAA de `vff-project.org`, `erreurs.`, `status.`, CNAME `www` (le reste du DNS est à la ligne 19) | 19 | IPs | accès DNS ; la propagation tourne pendant les étapes suivantes |
+| 2 | `sudo apt install ...` | 1 | serveur | rien |
+| 3 | `useradd vffdeploy` puis `--appliquer --etape comptes` | 2 | 2 | rien |
+| 4 | `--appliquer --etape postgresql`, deux mots de passe, réglages de `postgresql.conf`, redémarrage | 3 | 3 | choisir `DB_PASSWORD` et le mot de passe de la sauvegarde (dans le coffre) |
+| 5 | `sha256sum -c`, `pg_restore`, puis `--appliquer --etape postgresql` encore (extensions vers `template1`) | 4 | 4 et le dump | rien |
+| 6 | Deux instances Valkey : fichiers `valkey.conf` et `valkey-cache.conf`, `systemctl enable --now valkey-server@cache` | 5 | 2 | rien (mots de passe générés par `openssl rand -hex 32`) |
+| 7 | Clone, `.env` (`key:generate`, Valkey, courriel), `--appliquer --etape application` | 6 | 4, 6 ; relais SMTP | relais SMTP : hôte, port, utilisateur, mot de passe. Sans lui : `MAIL_MAILER=log` provisoire, à corriger à la ligne 19, rien ne part |
+| 8 | `--appliquer --etape valkey` (relancé : lit `.env`) | 5 | 7 | rien |
+| 9 | `--appliquer --etape sauvegarde`, remplir `backup.env`, `pgpass`, mot de passe restic, relancer | 7 | 5 | clés du compartiment Swiss Backup. Sans elles : `RESTIC_REPOSITORY` vide dans `backup.env` (`vff-backup.sh` n'envoie alors rien hors site, la sauvegarde locale et son contrôle marchent, ce qui suffit à l'étape 10) ; l'envoi se rajoute dès que les clés arrivent |
+| 10 | `--appliquer --etape migrations` | 8 | 9 | rien |
+| 11 | `--appliquer --etape php-fpm`, `--etape services`, `--etape planificateur` | 9, 10, 11 | 10 | rien |
+| 12 | `.env` du temps réel, `config:cache`, `--appliquer --etape temps-reel` | 12 | 11 | rien |
+| 13 | Certificat : `certbot certonly --webroot -w /var/www/html ...` | 13 | 1 (le DNS doit répondre), nginx de base installé | rien |
+| 14 | `--appliquer --etape nginx` puis `certbot reconfigure` | 14 | 13 | rien |
+| 15 | Fond de carte (archive arrivée ?), `.env`, `config:cache`, `--verifier --etape fond-de-carte` | 15 | 14 et l'archive | rien |
+| 16 | `--appliquer --etape commons` | 16 | 14 | rien |
+| 17 | `sudo -u vff php artisan vff:warm-tiles` (zooms 0 à 6, toutes les ères), puis la vérification du cache `X-Cache-Status` (`docs/DEPLOIEMENT-NGINX.md`) | 14 | 14, 16 | rien |
+| 18 | `--verifier --etape entetes`, `deploy/bin/verify-production.sh` | 18 | 14 | rien |
+| 19 | Messagerie : MX, SPF, DKIM, DMARC, CAA chez Infomaniak, courriels d'essai vers `contact@` et `privacy@`, MAIL_* définitifs puis `config:cache` | 19 | 7 et les éléments Hetzner | accès DNS, éléments Hetzner de la veille |
+| 20 | Suivi : GlitchTip, Kener, jetons (`HEALTH_TOKEN`, DSN) | 17 | 14 | adresse de l'autre machine ; peut se faire le lendemain sans bloquer l'ouverture |
+| 21 | `sudo deploy/bin/mise-en-production.sh --verifier` (« Tout est en place »), `sudo systemctl start vff-restore-test.service` | fin | tout | rien |
+
+Ce qui peut attendre sans bloquer l'ouverture du site : le suivi (20), le courriel définitif (19, les notifications
+par courriel ne partent pas d'ici là), l'essai de restauration (21). Ce qui bloque : le serveur et ses adresses, le DNS
+(certificat), les clés de sauvegarde (migrations), le dump.
+
+### À la fin de la journée
+
+- Premier passage de `vff:refresh-current-era` à 4 h 30 le lendemain, puis `checks.scheduler.status` à `ok` dans `/up/details`.
+- Contrôler `valkey-cli -p 6380 info stats` (`evicted_keys`) et l'espace de `/var/cache/nginx` après quelques heures.
+- Rétablir le TTL DNS habituel (3600 s ou plus) une fois tout stable.
+- Si quoi que ce soit va mal : retour arrière de l'étape en cause (section « Retour arrière » de chacune) ; le DNS peut
+  être remis aux valeurs notées la veille.
+
 ## Prérequis
 
 - Un serveur d'UnxWares sous Debian 13, avec un accès `sudo`, les ports 80 et 443 ouverts au public, et rien
@@ -40,7 +98,7 @@ un chemin construit à partir d'une variable. Un retour arrière **renomme** ou 
 - Une seconde machine (ou au moins un autre hôte) pour la page d'état Kener : une page d'état hébergée sur le
   serveur qu'elle surveille tombe avec lui.
 - Un dépôt S3 hors du serveur pour les sauvegardes chiffrées (décidé le 23/11 : Infomaniak Swiss Backup, compartiment à part, chiffré par restic).
-- Le dump de référence de la base et l'archive du fond de carte (étapes 4 et 15), préparés sur le poste.
+- Le dump de production de la base (`deploy/bin/preparer-dump-production.sh`) et l'archive du fond de carte (étapes 4 et 15), préparés sur le poste.
 
 Hypothèses du kit (à garder, ou à changer partout à la fois) : code dans `/srv/vff`, PHP 8.5 dans `/usr/bin/php`,
 compte `vff` pour les processus, `vffdeploy` pour le code, `vffbackup` pour la sauvegarde.
@@ -100,24 +158,35 @@ serveur. Puis `sudo systemctl restart postgresql`.
 
 ## 4. Données (`donnees`) : à la main, jamais par le script
 
-Sur le poste, une fois la chaîne d'applications du jour terminée (lecture seule de `vff`) :
+Sur le poste, une fois la chaîne d'applications du jour terminée, le script fabrique le dump SANS les données
+personnelles ni les secrets du poste (la base `vff` n'est que lue) :
 
 ```bash
-podman exec vff-db pg_dump -U vff --format=custom --compress=zstd:6 vff > ~/vff-initial.dump
-podman exec -i vff-db pg_restore --list < ~/vff-initial.dump > /dev/null && echo dump-lisible
-scp ~/vff-initial.dump vffdeploy@<serveur>:/tmp/vff-initial.dump
+deploy/bin/preparer-dump-production.sh ~/vff-production.dump
+scp ~/vff-production.dump ~/vff-production.dump.sha256 vffdeploy@<serveur>:/tmp/
 ```
+
+Le script copie `vff` dans une base temporaire `vff_prod_dump_tmp`, la nettoie, en tire le dump
+(`--format=custom --compress=zstd:6`) et contrôle : nombre de lignes des tables clés identique à la source, tables
+vidées vides dans la copie ET dans le dump. Il ne supprime jamais la base temporaire : il affiche à la fin la
+commande `dropdb` à lancer à la main. Il refuse d'écraser un fichier ou de réutiliser une base temporaire existante.
+Vidées : `users`, `personal_access_tokens`, `password_reset_tokens`, `sessions`, `webhook_subscriptions` (le secret est
+chiffré par l'`APP_KEY` du poste, illisible avec la clé de production), `webhook_deliveries`, `notifications`,
+`contributions`, `contribution_approvals`, `error_reports` (courriel de contact), `audit_events`, `failed_jobs`, et la
+file et le cache s'ils sont en base. Gardées : tout le contenu encyclopédique, les audits de qualité, les crédits
+d'auteurs de tiers (`author`, `authors`, exigés par les licences) et `migrations` ; aucune table gardée ne désigne un
+compte du poste. Les raisons, table par table, sont dans l'en-tête du script. Sur la base actuelle du poste ces tables
+sont déjà vides : le script est une garantie, pas un rattrapage. Les comptes de production (le premier
+administrateur) se créent sur le serveur après le chargement.
 
 Sur le serveur, dans la base neuve et vide de l'étape 3 (les objets du poste appartiennent déjà au rôle `vff`) :
 
 ```bash
-sudo -u postgres pg_restore --dbname=vff --no-privileges --exit-on-error --jobs=4 /tmp/vff-initial.dump
+sudo -u postgres pg_restore --dbname=vff --no-privileges --exit-on-error --jobs=4 /tmp/vff-production.dump
 sudo deploy/bin/mise-en-production.sh --appliquer --etape postgresql   # extensions du dump vers template1
 ```
 
-Avant d'ouvrir le site, décider ce qui ne doit pas partir en production : comptes et jetons du poste
-(`users`, `personal_access_tokens`), abonnements de webhooks (leur secret est chiffré par l'`APP_KEY` du poste et
-devient illisible avec la clé de production).
+Avant la restauration, contrôler le condensé : `cd /tmp && sha256sum -c vff-production.dump.sha256`.
 
 - Contrôle : `--verifier --etape donnees` affiche le nombre de lignes ; `sudo -u postgres psql -d vff -c 'select count(*) from lines'`.
 - Retour arrière : jamais de restauration avec l'option de nettoyage par-dessus une base ; renommer la base
@@ -363,11 +432,13 @@ sudo certbot reconfigure --cert-name vff-project.org --webroot -w /var/www/acme 
 ```
 
 Le script pose `deploy/nginx/vff-project.org.conf` dans `/etc/nginx/conf.d/` (avec le proxy WebSocket si le temps
-réel est activé) et les quatre fichiers de `deploy/nginx/snippets/` dans `/etc/nginx/snippets/`, crée
-`/etc/nginx/vff-optional/` et `/var/www/acme`, contrôle `nginx -t` puis recharge. Les renouvellements passent ensuite
+réel est activé) et les cinq fichiers de `deploy/nginx/snippets/` (dont `vff-php-tuiles.conf`, le cache disque des tuiles) dans
+`/etc/nginx/snippets/`, crée `/etc/nginx/vff-optional/`, `/var/www/acme` et `/var/cache/nginx` (parent du cache des tuiles, 5 Go ;
+le script vérifie la zone `vff_tuiles` et 7 Go libres), contrôle `nginx -t` puis recharge. Les renouvellements passent ensuite
 par `/var/www/acme`, servi par le bloc du port 80 de VFF. Brotli (facultatif) : `deploy/nginx/optional/brotli.conf.example`.
 
-- Contrôle : `sudo nginx -t` ; `curl -sI https://vff-project.org/up` ; `sudo certbot renew --dry-run`.
+- Contrôle : `sudo nginx -t` ; `curl -sI https://vff-project.org/up` ; `sudo certbot renew --dry-run` ; cache des tuiles :
+  deux fois la même tuile versionnée, la seconde répond `X-Cache-Status: HIT` (commande dans `docs/DEPLOIEMENT-NGINX.md`).
 - Retour arrière : la configuration précédente est dans `/var/backups/vff-config/` ; la recopier, `nginx -t`,
   `systemctl reload nginx`.
 

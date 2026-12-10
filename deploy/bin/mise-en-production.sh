@@ -616,6 +616,9 @@ etape_nginx() {
     for d in /etc/nginx/vff-optional /var/www/acme /var/cache/nginx; do
         if [ -d "$d" ]; then ok "$d"; elif appliquer; then install -d -m 0755 "$d"; fait "$d"; else manque "$d absent" "sudo install -d -m 0755 $d"; fi
     done
+    # Cache disque des tuiles (commit 25d9d1e0) : zone déclarée dans le site, snippet posé, place pour 5 Go.
+    if grep -q '^fastcgi_cache_path /var/cache/nginx/vff-tuiles .*keys_zone=vff_tuiles:' /etc/nginx/conf.d/vff-project.org.conf 2>/dev/null; then ok "cache des tuiles : zone vff_tuiles déclarée"; else manque "zone vff_tuiles absente de /etc/nginx/conf.d/vff-project.org.conf" "--appliquer --etape nginx"; fi
+    if [ -d /var/cache/nginx ] && [ "$(df -Pm /var/cache/nginx | awk 'NR==2 {print $4}')" -ge 7000 ]; then ok "/var/cache/nginx : au moins 7 Go libres (cache des tuiles : 5 Go au plus)"; else manque "/var/cache/nginx : moins de 7 Go libres pour le cache des tuiles (5 Go)" "libérer de la place ou baisser max_size de vff_tuiles"; fi
     if nginx -t >/dev/null 2>&1; then ok "nginx -t"; else
         manque "nginx -t refuse la configuration" "sudo nginx -t (certificat présent ? socket PHP-FPM ?)"
         return 0
