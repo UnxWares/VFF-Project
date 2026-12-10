@@ -58,7 +58,13 @@ use Illuminate\Support\Facades\DB;
  *      « raccord-lisse »). Jamais une courbe propre à quelques mètres de celle
  *      de L : en gare de Domfront, 432000 et 437000 roulent sur le changement
  *      de voie de 436000 (deux voies OSM qui ne se touchent pas, refait par une
- *      courbe estimée) et le croisaient à 7 m sans le toucher.
+ *      courbe estimée) et le croisaient à 7 m sans le toucher. Les voies
+ *      écartées à la main pour la ligne (repair(), $excludedTraces) ne
+ *      reviennent pas par ce dessin : le dessin de L est refusé s'il longe
+ *      (EXCLUDED_DRAWING_TOL_M) la portion écartée d'une telle voie sur plus de
+ *      EXCLUDED_DRAWING_MAX_M, par un morceau qui en provient. Sinon 436000,
+ *      refaite avant 437000, reprenait les deux crochets qu'on lui retire dans
+ *      l'ancien dessin de 437000 (25/11/2026).
  *   3. Changement de voie : extrémités d'un saut (bout à bout) reliées par le
  *      chemin réel (aiguillage, communication) depuis l'une jusqu'à la portion
  *      d'en face ; le bout de celle-ci qui longe le chemin est retiré.
@@ -495,6 +501,15 @@ class JunctionRepair
     /** Règle 2 bis : bout posé sur le dessin d'une autre ligne (m). */
     public const HOLE_DRAWING_SNAP_M = 1.0;
 
+    /**
+     * Règle 2 bis : dessin d'une autre ligne posé sur une voie écartée à la main pour la ligne : à cette distance de la
+     * voie (m ; l'arrondi des sommets déplace le dessin de 2 m au plus aux cassures), et longueur tolérée (m) le long de
+     * la portion écartée (les deux bouts de la ligne s'arrêtent au bord du disque du retrait).
+     */
+    public const EXCLUDED_DRAWING_TOL_M = 1.0;
+
+    public const EXCLUDED_DRAWING_MAX_M = 2.0;
+
     /** Points D (en arrière de la jonction) et J (sur la portion précise) essayés (m). */
     private const LEG_D_STEPS = [20, 30, 45, 60, 80, 100, 130, 160, 200, 250, 300, 400];
 
@@ -540,6 +555,14 @@ class JunctionRepair
     private ?int $gauge = null;
 
     /**
+     * Voies écartées à la main pour la ligne en cours (LineReferenceExclusions::tracesFor) : la règle 2 bis ne les lui
+     * rend pas par le dessin d'une autre ligne.
+     *
+     * @var list<array{id: int, lon: ?float, lat: ?float, radius_m: ?float}>
+     */
+    private array $excludedTraces = [];
+
+    /**
      * Avant « un seul axe » : trous de la ligne comblés par la voie précise qui les
      * traverse TOUT DROIT (sans changer de voie à un aiguillage). Une voie BD TOPO
      * coupée à chaque aiguillage par des morceaux courts non rattachés (ponts,
@@ -567,6 +590,8 @@ class JunctionRepair
     /**
      * Après « un seul axe » : répare le tracé de référence de la ligne (line_reference_parts réécrits).
      *
+     * @param  list<array{id: int, lon: ?float, lat: ?float, radius_m: ?float}>  $excludedTraces  voies écartées à la main pour la
+     *                                                                                            ligne (LineReferenceExclusions::tracesFor)
      * @return array<string, float|int> jog_removed, jog_restored, jog_smoothed (+ _m), hole_filled (+ _m), rerouted (+ _m), stub_trimmed_m,
      *                                  remnant_removed_m, extended (+ _m), overshoot_trimmed_m, leg_rerouted (+ _m), leg_smoothed (+ _m),
      *                                  end_joined (+ _m), hole_smoothed (+ _m), drawing_joined (+ _m), hole_on_drawing (+ _m), loop_jog_removed (+ _m), spur_removed (+ _m),
@@ -574,11 +599,12 @@ class JunctionRepair
      *                                  long_gap_partial, long_gap_left_m, long_gap_refused, terminus_extended (+ _m), terminus_rough,
      *                                  lateral_routed (+ _m), lateral_smoothed (+ _m), fused_relay (+ _m : somme des écarts recollés)
      */
-    public function repair(int $lineId): array
+    public function repair(int $lineId, array $excludedTraces = []): array
     {
         if (! $this->start($lineId)) {
             return [];
         }
+        $this->excludedTraces = $excludedTraces;
 
         $stats = ['jog_removed' => 0, 'jog_restored' => 0, 'jog_smoothed' => 0, 'jog_smoothed_m' => 0.0, 'hole_filled' => 0, 'hole_filled_m' => 0.0,
             'rerouted' => 0, 'rerouted_m' => 0.0,
@@ -2493,6 +2519,15 @@ class JunctionRepair
         }
         sort($pairs);
         $used = [];
+        // Voies écartées à la main pour CETTE ligne (en entier, ou dans un disque) : le dessin d'une autre ligne ne les lui
+        // rend pas.
+        $cuts = $this->excludedTraces;
+        $cutArgs = [
+            'xi' => '{'.implode(',', array_map(fn ($c) => (int) $c['id'], $cuts)).'}',
+            'xx' => '{'.implode(',', array_map(fn ($c) => $c['radius_m'] === null ? 'NULL' : sprintf('%.7F', $c['lon']), $cuts)).'}',
+            'xy' => '{'.implode(',', array_map(fn ($c) => $c['radius_m'] === null ? 'NULL' : sprintf('%.7F', $c['lat']), $cuts)).'}',
+            'xr' => '{'.implode(',', array_map(fn ($c) => $c['radius_m'] === null ? 'NULL' : sprintf('%.2F', $c['radius_m']), $cuts)).'}',
+        ];
         foreach ($pairs as [$d, $i, $j]) {
             if (isset($used[$i]) || isset($used[$j])) {
                 continue;
@@ -2501,14 +2536,35 @@ class JunctionRepair
             $b = $ends[$j];
             $maxLen = self::DETOUR * $d + self::DETOUR_ADD_M;
             // Dessin continu d'une autre ligne qui passe aux deux bouts : morceaux fusionnés autour du trou, portion entre
-            // les deux projections, orientée de a vers b.
+            // les deux projections, orientée de a vers b. Portion refusée si elle longe une voie écartée à la main pour cette
+            // ligne (ex) : morceaux de l'autre ligne dont la provenance (voie précise recalée, sinon voie source gardée telle
+            // quelle) compte cette voie, pris à EXCLUDED_DRAWING_TOL_M de la voie et dans le disque du retrait. Les listes de
+            // provenance valent pour tout un morceau : seule la géométrie dit où il est sur la voie écartée. Une courbe
+            // estimée n'a pas de provenance : partie tangente à la voie, elle ne compte pas.
             $t = DB::selectOne(<<<'SQL'
                 WITH a AS (SELECT ST_SetSRID(ST_MakePoint(:ax, :ay), 2154) AS p), b AS (SELECT ST_SetSRID(ST_MakePoint(:bx, :by), 2154) AS p),
                 w AS (SELECT ST_Expand(ST_MakeLine(a.p, b.p), :reach) AS w FROM a, b),
                 o AS (
-                    SELECT rp.line_id, ST_Transform(d.geom, 2154) AS g
+                    SELECT rp.line_id, ST_Transform(d.geom, 2154) AS g,
+                           CASE WHEN rp.matched_source IS NULL THEN rp.source_trace_ids ELSE rp.matched_trace_ids END AS ids
                     FROM line_reference_parts rp, LATERAL ST_Dump(rp.geom) d, w
                     WHERE rp.line_id <> :line AND rp.geom && ST_Transform(w.w, 4326)
+                ),
+                x AS (
+                    SELECT c.i, CASE WHEN c.r IS NULL THEN ST_Buffer(ST_Intersection(v.g, ST_Expand(w.w, 10)), :xtol)
+                                     ELSE ST_Intersection(ST_Buffer(ST_Intersection(v.g, ST_Expand(k.k, :xtol)), :xtol), k.k) END AS z
+                    FROM unnest(CAST(:xi AS bigint[]), CAST(:xx AS float8[]), CAST(:xy AS float8[]), CAST(:xr AS float8[])) c(i, x, y, r)
+                    JOIN source_traces t ON t.id = c.i
+                    CROSS JOIN w
+                    CROSS JOIN LATERAL (SELECT ST_Transform(t.geom, 2154) AS g) v
+                    CROSS JOIN LATERAL (SELECT ST_Buffer(ST_Transform(ST_SetSRID(ST_MakePoint(c.x, c.y), 4326), 2154), c.r, 16) AS k) k
+                    WHERE t.geom && ST_Transform(w.w, 4326)
+                ),
+                ex AS (
+                    SELECT o.line_id, ST_Union(ST_Intersection(ST_Buffer(o.g, 0.05), x.z)) AS g
+                    FROM o JOIN x ON jsonb_typeof(o.ids) = 'array' AND (o.ids @> jsonb_build_array(x.i) OR o.ids @> jsonb_build_array(x.i::text))
+                    WHERE ST_Intersects(o.g, x.z)
+                    GROUP BY o.line_id
                 ),
                 l AS (
                     SELECT o.line_id FROM o, a, b GROUP BY o.line_id
@@ -2528,13 +2584,15 @@ class JunctionRepair
                 SELECT sub.line_id, ST_AsText(sub.g) AS wkt, ST_Length(sub.g) AS len, ln.gauge_mm_default AS gauge, ln.network
                 FROM sub JOIN lines ln ON ln.id = sub.line_id
                 WHERE ST_Length(sub.g) <= :max
+                  AND COALESCE((SELECT ST_Length(ST_Intersection(sub.g, ex.g)) FROM ex WHERE ex.line_id = sub.line_id), 0) <= :xmax
                 -- Le dessin le moins estimé d'abord (voie réelle plutôt que la courbe estimée d'une autre ligne), puis le plus court.
                 ORDER BY (SELECT COALESCE(SUM(ST_Length(ST_Intersection(sub.g, ST_Buffer(ST_Transform(rp.geom, 2154), 0.05)))), 0)
                           FROM line_reference_parts rp WHERE rp.line_id = sub.line_id AND rp.matched_source = :smoothed
                             AND rp.geom && ST_Transform(ST_Envelope(sub.g), 4326)),
                          ST_Length(sub.g), sub.line_id LIMIT 1
                 SQL, ['ax' => $a['x'], 'ay' => $a['y'], 'bx' => $b['x'], 'by' => $b['y'], 'reach' => $maxLen / 2, 'line' => $this->lineId,
-                'max' => $maxLen, 'smoothed' => self::SMOOTHED] + array_fill_keys(['snap', 'snap2', 'snap3', 'snap4'], self::HOLE_DRAWING_SNAP_M));
+                'max' => $maxLen, 'smoothed' => self::SMOOTHED, 'xtol' => self::EXCLUDED_DRAWING_TOL_M, 'xmax' => self::EXCLUDED_DRAWING_MAX_M]
+                + $cutArgs + array_fill_keys(['snap', 'snap2', 'snap3', 'snap4'], self::HOLE_DRAWING_SNAP_M));
             if (! $t) {
                 continue;
             }

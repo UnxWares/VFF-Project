@@ -127,7 +127,8 @@ use Illuminate\Support\Facades\Storage;
  *
  * 5 bis. Retraits à la main (App\Services\LineReferenceExclusions, database/data/line_reference_exclusions.php) :
  *    une voie source listée pour une ligne n'entre pas dans son tracé (ni tracé rattaché, ni voie proposée par le
- *    recalage et la continuité) ; un fragment listé (ligne, point, longueur maximale) est retiré après le nettoyage.
+ *    recalage et la continuité, ni reprise par le dessin d'une autre ligne qui la parcourt, règle 2 bis de
+ *    JunctionRepair) ; un fragment listé (ligne, point, longueur maximale) est retiré après le nettoyage.
  *    Relus à chaque reconstruction : un recalcul ne fait pas revenir ce qui a été retiré.
  *
  * 6. Arrondi des sommets (App\Support\TrackRounding) : chaque sommet où le
@@ -629,7 +630,7 @@ class BuildLineReferences extends Command
         // Continuité sur les voies réelles : sauts entre voies parallèles, trous, jonctions manquées, dépassements.
         if (! $this->option('no-junction-repair') && ! $this->option('no-single-axis') && ! $this->option('no-conflate')) {
             $t = microtime(true);
-            foreach ($this->junctionRepair->repair($lineId) as $k => $v) {
+            foreach ($this->junctionRepair->repair($lineId, $cuts) as $k => $v) {
                 $this->repairStats[$k] = ($this->repairStats[$k] ?? 0) + $v;
             }
             $this->timings['continuité'] = ($this->timings['continuité'] ?? 0) + microtime(true) - $t;
