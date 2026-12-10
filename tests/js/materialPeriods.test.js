@@ -4,9 +4,14 @@ import {
     periodText,
     periodYears,
     periodsSummary,
+    portionText,
+    portionsList,
     endText,
     relationNotes,
     relationsList,
+    splitDoubtful,
+    doubtText,
+    earliestText,
 } from '$lib/materialPeriods.js';
 
 // Traduction de test : textes français des clés `materials.periods.*`.
@@ -16,6 +21,7 @@ const fr = {
     'materials.periods.start': 'début : :date',
     'materials.periods.end': 'fin : :date',
     'materials.periods.section': 'entre :from et :to',
+    'materials.periods.portion': 'de :from à :to',
     'materials.end.line': 'Sur la ligne jusqu’en :year',
     'materials.end.series_in_service': 'Série encore en service',
     'materials.end.series_withdrawn': 'Série retirée',
@@ -25,6 +31,13 @@ const fr = {
     'materials.relations.notes.fuel': 'au biodiesel :fuel (:feedstock) depuis :since',
     'materials.relations.notes.reported': 'bilan publié en :date',
     'materials.relations.feedstock.rapeseed': 'colza',
+    'materials.doubt.reasons.trial': 'essais',
+    'materials.doubt.reasons.other': 'mention incertaine',
+    'materials.earliest.electrification': 'Sur la ligne au plus tôt à l’électrification : :date',
+    'materials.earliest.section':
+        'Sur la ligne au plus tôt à la première électrification d’une portion : :date (:section)',
+    'materials.earliest.conflict':
+        'Une source date sa circulation ici avant la première électrification connue dans VFF (:date) : une électrification plus ancienne manque probablement.',
 };
 const t = (key, opts = {}) =>
     Object.entries(opts).reduce((s, [k, v]) => s.replace(`:${k}`, String(v)), fr[key] ?? key);
@@ -116,6 +129,88 @@ describe('periodText', () => {
             ),
         ).toBe('1935 - 1940, entre Saint-Just-en-Chaussée et Cambrai');
     });
+
+    it('préfère la portion placée sur le tracé au titre de section', () => {
+        expect(
+            periodText(
+                {
+                    ...range('2020-02-17', null, 'day', null),
+                    section_from: 'Mantes',
+                    section_to: 'Lisieux',
+                    portion: {
+                        location: 'stations',
+                        from: { id: 1, name: 'Mantes-la-Jolie' },
+                        to: { id: 2, name: 'Lisieux' },
+                    },
+                },
+                t,
+                'fr',
+            ),
+        ).toBe('début : 17 février 2020, de Mantes-la-Jolie à Lisieux');
+    });
+});
+
+describe('portionText', () => {
+    const portion = (from, to, location = 'stations') => ({
+        location,
+        from: { id: null, name: from },
+        to: { id: null, name: to },
+    });
+
+    it('contracte l’article en français', () => {
+        expect(portionText(portion('Le Havre-Graville', 'Rolleville'), t, 'fr')).toBe(
+            'du Havre-Graville à Rolleville',
+        );
+        expect(portionText(portion('Évreux-Embranchement', 'Le Mans'), t, 'fr')).toBe(
+            'd’Évreux-Embranchement au Mans',
+        );
+        expect(portionText(portion('Orléans', 'Les Aubrais'), t, 'fr')).toBe(
+            'd’Orléans aux Aubrais',
+        );
+        expect(portionText(portion('Les Aubrais', 'Paris'), t, 'fr')).toBe('des Aubrais à Paris');
+        const en = (key, o) => `from ${o.from} to ${o.to}`;
+        expect(portionText(portion('Le Havre', 'Rolleville'), en, 'en-GB')).toBe(
+            'from Le Havre to Rolleville',
+        );
+    });
+
+    it('ne dit rien pour la ligne entière, une portion introuvable ou absente', () => {
+        expect(portionText(portion('Mantes-la-Jolie', 'Cherbourg', 'line'), t, 'fr')).toBeNull();
+        expect(portionText({ location: 'unlocated', from: null, to: null }, t, 'fr')).toBeNull();
+        expect(portionText(null, t, 'fr')).toBeNull();
+    });
+});
+
+describe('portionsList', () => {
+    it('une entrée par portion, avec ses années, sans la ligne entière', () => {
+        const on = (from, to, location = 'stations') => ({
+            location,
+            from: { id: null, name: from },
+            to: { id: null, name: to },
+        });
+        expect(
+            portionsList(
+                [
+                    {
+                        ...range('2020-02-17', null, 'day', null),
+                        portion: on('Paris-Saint-Lazare', 'Mantes-la-Jolie'),
+                    },
+                    {
+                        ...range('1992-01-01', '2013-01-01'),
+                        portion: on('Paris-Saint-Lazare', 'Mantes-la-Jolie'),
+                    },
+                    {
+                        ...range('2020-02-17', null, 'day', null),
+                        portion: on('Mantes-la-Jolie', 'Cherbourg', 'line'),
+                    },
+                    { ...range('2001-01-01', null), portion: null },
+                ],
+                t,
+                'fr',
+            ),
+        ).toEqual(['de Paris-Saint-Lazare à Mantes-la-Jolie (1992-2013, à partir de 2020)']);
+        expect(portionsList(undefined, t, 'fr')).toEqual([]);
+    });
 });
 
 describe('relationsList', () => {
@@ -204,5 +299,68 @@ describe('relationNotes', () => {
     it('ne renvoie rien sans note', () => {
         expect(relationNotes(undefined, t)).toEqual([]);
         expect(relationNotes([{ label: 'A - B' }], t)).toEqual([]);
+    });
+});
+
+describe('séries citées sans service attesté', () => {
+    it('range à part les séries dont le lien est mis en doute', () => {
+        const a = { slug: 'a', link_doubt: null };
+        const b = { slug: 'b', link_doubt: 'trial' };
+        const c = { slug: 'c' };
+        expect(splitDoubtful([a, b, c])).toEqual({ served: [a, c], doubtful: [b] });
+        expect(splitDoubtful(undefined)).toEqual({ served: [], doubtful: [] });
+    });
+
+    it('dit la raison, ou une mention incertaine pour une raison inconnue', () => {
+        expect(doubtText('trial', t)).toBe('essais');
+        expect(doubtText('nouvelle_raison', t)).toBe('mention incertaine');
+    });
+});
+
+describe('borne d’électrification', () => {
+    it('dit la date la plus ancienne à la précision de la source', () => {
+        expect(
+            earliestText({ reason: 'electrification', date: '1996-06-01', precision: 'month' }, t),
+        ).toBe('Sur la ligne au plus tôt à l’électrification : juin 1996');
+        expect(
+            earliestText({ reason: 'electrification', date: '1996-06-01', precision: 'year' }, t),
+        ).toBe('Sur la ligne au plus tôt à l’électrification : 1996');
+    });
+
+    it('nomme la portion quand la première électrification est celle d’une section', () => {
+        expect(
+            earliestText(
+                {
+                    reason: 'electrification',
+                    date: '1989-01-01',
+                    precision: 'year',
+                    section: 'Bernay - Lisieux',
+                },
+                t,
+            ),
+        ).toBe(
+            'Sur la ligne au plus tôt à la première électrification d’une portion : 1989 (Bernay - Lisieux)',
+        );
+    });
+
+    it('signale le conflit au lieu de la borne quand une période sourcée est plus ancienne', () => {
+        expect(
+            earliestText(
+                {
+                    reason: 'electrification',
+                    date: '2012-01-01',
+                    precision: 'year',
+                    conflict: true,
+                },
+                t,
+            ),
+        ).toBe(
+            'Une source date sa circulation ici avant la première électrification connue dans VFF (2012) : une électrification plus ancienne manque probablement.',
+        );
+    });
+
+    it('ne dit rien sans borne ni pour un motif inconnu', () => {
+        expect(earliestText(null, t)).toBeNull();
+        expect(earliestText({ reason: 'autre', date: '1996-06-01' }, t)).toBeNull();
     });
 });

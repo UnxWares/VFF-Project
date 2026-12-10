@@ -32,7 +32,8 @@ final class LineSignallingHistory
      * Faits de la ligne, du plus ancien au plus récent.
      *
      * `section` (portion nommée seulement) : lieux tels qu'écrits (`from`, `to`), `location` (`stations` :
-     * placée par les gares d'extrémité trouvées sur la ligne ; `article_pk` : PK donnés par l'article ;
+     * placée par les gares d'extrémité trouvées sur la ligne ; `landmarks` : une extrémité au moins est un
+     * point remarquable de la ligne (bifurcation, raccordement, origine, fin, frontière) ; `article_pk` : PK donnés par l'article ;
      * `unlocated` : lieux introuvables ou ambigus), PK de la portion placée (`pk_start_m`, `pk_end_m`, null
      * sinon) et gares retenues (`from_station`, `to_station`, avec leur PK sur la ligne).
      *
@@ -59,25 +60,41 @@ final class LineSignallingHistory
      */
     public function corrections(Line $line): array
     {
-        return DB::table('line_signalling_events')->where('line_id', $line->id)->whereNotNull('correction')
-            ->orderBy('event_date')->orderBy('system')->orderBy('id')
-            ->get(['system', 'event_date', 'date_precision', 'scope', 'section_from', 'section_to', 'source', 'source_title', 'source_url', 'correction'])
-            ->map(function (object $r): array {
-                $c = json_decode((string) $r->correction, true);
-                $c = is_array($c) ? $c : [];
+        return $this->correctionsOfLines([$line->id])[$line->id] ?? [];
+    }
 
-                return [
-                    'system' => $r->system,
-                    'date' => (string) $r->event_date,
-                    'date_precision' => $r->date_precision,
-                    'section' => $r->scope === 'section' ? ['from' => $r->section_from, 'to' => $r->section_to] : null,
-                    'original' => ['provider' => $r->source, 'title' => $r->source_title, 'url' => $r->source_url],
-                    'action' => (string) ($c['action'] ?? ''),
-                    'reason' => (string) ($c['reason'] ?? ''),
-                    'quote' => (string) ($c['quote'] ?? ''),
-                    'sources' => self::documents(json_encode($c['sources'] ?? [])),
-                ];
-            })->all();
+    /**
+     * Corrections de plusieurs lignes en une requête (GraphQL, liste de lignes).
+     *
+     * @param  list<int>  $lineIds
+     * @return array<int, list<array<string, mixed>>> ligne → corrections (même forme que `corrections`)
+     */
+    public function correctionsOfLines(array $lineIds): array
+    {
+        if ($lineIds === []) {
+            return [];
+        }
+        $byLine = [];
+        $rows = DB::table('line_signalling_events')->whereIn('line_id', $lineIds)->whereNotNull('correction')
+            ->orderBy('event_date')->orderBy('system')->orderBy('id')
+            ->get(['line_id', 'system', 'event_date', 'date_precision', 'scope', 'section_from', 'section_to', 'source', 'source_title', 'source_url', 'correction']);
+        foreach ($rows as $r) {
+            $c = json_decode((string) $r->correction, true);
+            $c = is_array($c) ? $c : [];
+            $byLine[(int) $r->line_id][] = [
+                'system' => $r->system,
+                'date' => (string) $r->event_date,
+                'date_precision' => $r->date_precision,
+                'section' => $r->scope === 'section' ? ['from' => $r->section_from, 'to' => $r->section_to] : null,
+                'original' => ['provider' => $r->source, 'title' => $r->source_title, 'url' => $r->source_url],
+                'action' => (string) ($c['action'] ?? ''),
+                'reason' => (string) ($c['reason'] ?? ''),
+                'quote' => (string) ($c['quote'] ?? ''),
+                'sources' => self::documents(json_encode($c['sources'] ?? [])),
+            ];
+        }
+
+        return $byLine;
     }
 
     /**
@@ -204,6 +221,17 @@ final class LineSignallingHistory
 
             return $f;
         }, $this->facts($line));
+    }
+
+    /**
+     * Corrections repliées sous la frise de la fiche ligne : même contenu que `corrections`, sans la citation du
+     * document (le lien vers chaque document suffit, comme pour les faits).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function correctionsForSheet(Line $line): array
+    {
+        return array_map(fn (array $c): array => array_diff_key($c, ['quote' => true]), $this->corrections($line));
     }
 
     /** @return array{provider: ?string, name: ?string, license: ?string, license_status: ?string} */

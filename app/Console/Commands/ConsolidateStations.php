@@ -2,7 +2,10 @@
 
 namespace App\Console\Commands;
 
+use App\Services\ManualStations;
 use App\Services\StationCorrections;
+use App\Services\StationMerger;
+use App\Services\StationNames\ConsolidationCarryOver;
 use App\Services\StationTimeline;
 use App\Support\StationNames;
 use Illuminate\Console\Command;
@@ -39,6 +42,17 @@ use Illuminate\Support\Str;
  * Liens défaits (database/data/gares_corrections.php, action « unlink ») : une gare visée par son UIC
  * ou son objet OSM ne prend pas le Q-id désigné (tag wikidata d'un objet OHM posé sur une autre gare),
  * et l'élément Wikidata de ce Q-id ne la rejoint pas ; les objets qui portent le tag restent rattachés.
+ *
+ * Rattachements (action « link ») : la gare visée par son UIC, son objet OSM ou sa position et son nom, dont aucun objet
+ * ne porte de Q-id, prend celui de la correction (élément Wikidata trouvé par l'UIC, le nom et la distance, mais non
+ * importé ou non rattaché) ; un Q-id déjà porté par un objet de la gare, ou défait par « unlink », l'emporte.
+ *
+ * Fusions (action « merge ») : deux fiches qui désignent la même gare (une seule gare au schéma de la ligne)
+ * mais que les règles gardent distinctes (ancien bâtiment à plus de 150 m de la gare SNCF) deviennent une
+ * seule gare, après le rapprochement : la fiche gardée garde son id et son slug, prend les objets sources de
+ * l'autre (UIC, Q-id, noms, dates), et la position de la fiche désignée par la correction (règle de
+ * positionOf appliquée aux seuls objets de cette fiche) ; App\Services\StationMerger reprend médias,
+ * rattachements, accidents et événements, et l'adresse de la fiche absorbée redirige (station_redirects).
  *
  * Idempotent : une gare garde son id et son slug d'une exécution à l'autre
  * (via station_sources.station_id). --fresh repart de zéro (efface les gares,
@@ -82,7 +96,16 @@ class ConsolidateStations extends Command
     /** @var array<int, int> liens défaits : n° → objets sources qui désignent la gare */
     private array $unlinkHits = [];
 
-    public function handle(StationCorrections $corrections): int
+    /** @var list<array{name: string, uic: ?string, osm: ?string, near: ?array{float, float, float}, source: string, ref: string}> rattachements (StationCorrections) */
+    private array $links = [];
+
+    /** @var array<int, int> rattachements : n° → objets sources qui désignent la gare */
+    private array $linkHits = [];
+
+    /** @var list<array{kept: array<string, string>, absorbed: array<string, string>, position: string, source_url: string}> fusions (StationCorrections) */
+    private array $merges = [];
+
+    public function handle(StationCorrections $corrections, StationMerger $merger): int
     {
         ini_set('memory_limit', '2G');
         // L'instance de la commande est réutilisée d'un appel à l'autre dans un même
@@ -93,6 +116,9 @@ class ConsolidateStations extends Command
         $this->grid = [];
         $this->unlinks = $corrections->unlinks();
         $this->unlinkHits = array_fill(0, count($this->unlinks), 0);
+        $this->links = $corrections->links();
+        $this->linkHits = array_fill(0, count($this->links), 0);
+        $this->merges = $corrections->merges();
         $this->loadRecords();
         $this->info(count($this->recs).' objets sources');
 
@@ -134,6 +160,7 @@ class ConsolidateStations extends Command
                 $bySource["{$src}/{$method}"] = ($bySource["{$src}/{$method}"] ?? 0) + 1;
             }
         }
+        $this->applyMerges();
         $this->info(sprintf('%d gares après dédoublonnage', count($this->clusters)));
         ksort($bySource);
         foreach ($bySource as $k => $v) {
@@ -145,16 +172,20 @@ class ConsolidateStations extends Command
                 $hit ? ' ('.implode(', ', array_map(fn ($c) => $this->recs[$c['members'][0]]->name.', Q-id retenu : '.($c['qid'] ?? 'aucun'), $hit)).')' : '');
             $this->unlinkHits[$k] === 0 ? $this->warn($line.' : gare introuvable dans les sources') : $this->line($line);
         }
+        foreach ($this->links as $k => $l) {
+            $line = sprintf('  rattachement %s / %s %s : %d objet(s)', $l['name'], $l['source'], $l['ref'], $this->linkHits[$k]);
+            $this->linkHits[$k] === 0 ? $this->warn($line.' : gare introuvable dans les sources') : $this->line($line);
+        }
         if ($this->option('dry-run')) {
             return self::SUCCESS;
         }
 
-        DB::transaction(function () {
+        DB::transaction(function () use ($merger) {
             if ($this->option('fresh')) {
                 DB::table('station_sources')->update(['station_id' => null]);
                 DB::table('stations')->delete();
             }
-            $this->persist();
+            $this->persist($merger);
         });
 
         $this->report();
@@ -185,6 +216,14 @@ class ConsolidateStations extends Command
                 array_map([StationNames::class, 'normalize'], array_filter([$r->props['old_name'] ?? null, $r->props['official_name'] ?? null, $r->props['uic_name'] ?? null])),
             ))));
             $r->unlink = $this->unlinksOf($r);
+            $r->linked = false;
+            if ($r->qid === null && $r->source !== 'wikidata') {
+                $link = $this->linkOf($r);
+                if ($link !== null) {
+                    $r->qid = $link;
+                    $r->linked = true;
+                }
+            }
             $this->recs[] = $r;
         }
     }
@@ -213,6 +252,103 @@ class ConsolidateStations extends Command
     }
 
     /**
+     * Q-id posé sur cet objet par une correction « link » : UIC sur 7 chiffres ou objet OSM, ou position (rayon de la
+     * correction) ; dans tous les cas le nom de la correction est parmi les noms de l'objet, sauf pour l'UIC, qui désigne
+     * la gare sans ambiguïté. Un Q-id défait pour cette gare (« unlink ») n'est pas posé.
+     */
+    private function linkOf(object $r): ?string
+    {
+        foreach ($this->links as $k => $l) {
+            if (isset($r->unlink[$l['ref']])) {
+                continue;
+            }
+            $nameOk = in_array(StationNames::normalize($l['name']), $r->names, true);
+            $hit = ($l['uic'] !== null && $r->uic7 !== null && $r->uic7 === substr($l['uic'], 0, 7))
+                || ($l['osm'] !== null && $r->source === 'osm' && $r->source_ref === $l['osm'] && $nameOk)
+                || ($l['near'] !== null && $nameOk && $r->lon !== null && $this->haversine((float) $r->lat, (float) $r->lon, $l['near'][1], $l['near'][0]) <= $l['near'][2] * 1000);
+            if ($hit) {
+                $this->linkHits[$k]++;
+
+                return $l['ref'];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Fusions de fiches (action « merge ») : la gare de la fiche absorbée rejoint celle de la fiche gardée.
+     * Chaque fiche est la gare d'un objet source désigné par son identifiant (UIC sur 7 chiffres, objet OSM,
+     * élément Wikidata) et dont les noms comprennent celui de la correction. Fiche introuvable, ou les deux
+     * déjà réunies : signalé, rien n'est changé.
+     */
+    private function applyMerges(): void
+    {
+        foreach ($this->merges as $merge) {
+            $label = "fusion {$merge['absorbed']['name']} dans {$merge['kept']['name']}";
+            $kept = $this->clusterOf($merge['kept']);
+            $absorbed = $this->clusterOf($merge['absorbed']);
+            if ($kept === null || $absorbed === null) {
+                $this->warn("  {$label} : ".($kept === null ? 'fiche gardée' : 'fiche absorbée').' introuvable dans les sources');
+
+                continue;
+            }
+            [$kc, $keptRec] = $kept;
+            [$ac] = $absorbed;
+            if ($kc === $ac) {
+                $this->line("  {$label} : déjà une seule gare");
+
+                continue;
+            }
+            $a = $this->clusters[$ac];
+            $c = &$this->clusters[$kc];
+            // La fiche gardée : celle de l'objet qui la désigne (sinon l'id majoritaire des membres l'emporterait).
+            $c['kept_id'] ??= $this->recs[$keptRec]->station_id;
+            $c['absorbed_ids'] = array_values(array_unique(array_filter([...($c['absorbed_ids'] ?? []), ...($a['absorbed_ids'] ?? []),
+                ...array_map(fn ($m) => $this->recs[$m]->station_id, $a['members'])], fn ($id) => $id !== null && $id !== $c['kept_id'])));
+            if ($merge['position'] === 'absorbed') {
+                $c['position_members'] = $a['position_members'] ?? $a['members'];
+            }
+            $c['members'] = [...$c['members'], ...$a['members']];
+            $c['sources'] += $a['sources'];
+            $c['names'] = array_values(array_unique([...$c['names'], ...$a['names']]));
+            $c['uic'] ??= $a['uic'];
+            $c['qid'] ??= $a['qid'];
+            $c['unlinked'] = ($c['unlinked'] ?? []) + ($a['unlinked'] ?? []);
+            $c['unlink_keys'] = ($c['unlink_keys'] ?? []) + ($a['unlink_keys'] ?? []);
+            $c['active'] = $c['active'] || $a['active'];
+            $c['merged'] = true;
+            unset($c);
+            unset($this->clusters[$ac]);
+            $this->line("  {$label} : réunies (position de la fiche ".($merge['position'] === 'absorbed' ? 'absorbée' : 'gardée').')');
+        }
+    }
+
+    /**
+     * Gare (n° de groupe) et objet source désignés par une fiche d'une fusion ; null si aucun objet ne la désigne.
+     *
+     * @param  array<string, string>  $side  name + uic, wikidata ou osm
+     * @return array{0: int, 1: int}|null
+     */
+    private function clusterOf(array $side): ?array
+    {
+        $name = StationNames::normalize($side['name']);
+        foreach ($this->clusters as $cid => $c) {
+            foreach ($c['members'] as $m) {
+                $r = $this->recs[$m];
+                $byId = (isset($side['uic']) && $r->uic7 !== null && $r->uic7 === substr($side['uic'], 0, 7))
+                    || (isset($side['osm']) && $r->source === 'osm' && $r->source_ref === $side['osm'])
+                    || (isset($side['wikidata']) && $r->source === 'wikidata' && $r->source_ref === $side['wikidata']);
+                if ($byId && in_array($name, $r->names, true)) {
+                    return [$cid, $m];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Rapprochement par identifiant (UIC sur 7 chiffres, Q-id), < 5 km.
      *
      * @return array{0: ?int, 1: ?string, 2: ?int}
@@ -237,6 +373,15 @@ class ConsolidateStations extends Command
             }
         }
         if ($r->qid && $r->source !== 'wikidata') {
+            foreach ($this->neighbours($r, 5000) as [$cid, $d]) {
+                if (($this->clusters[$cid]['qid'] ?? null) === $r->qid && $this->compatible($cid, $r, $d, 1.0, true)) {
+                    return [$cid, 'wikidata', $d];
+                }
+            }
+        }
+        // Élément Wikidata d'une gare à laquelle une correction « link » l'a rattaché (gare de marchandises, nom ou UIC
+        // différents) : il rejoint la gare qui porte son Q-id, ses déclarations (dates, coordonnées) entrent dans la gare.
+        if ($r->source === 'wikidata' && $r->qid) {
             foreach ($this->neighbours($r, 5000) as [$cid, $d]) {
                 if (($this->clusters[$cid]['qid'] ?? null) === $r->qid && $this->compatible($cid, $r, $d, 1.0, true)) {
                     return [$cid, 'wikidata', $d];
@@ -297,6 +442,12 @@ class ConsolidateStations extends Command
     private function compatible(int $cid, object $r, int $d, float $sim, bool $byId = false): bool
     {
         $c = $this->clusters[$cid];
+        // Gare saisie à la main (database/data/gares_manuelles.php) : une gare à part, jamais fondue dans une autre
+        // par son nom ou sa proximité (la première gare de Boulogne-Ville ne rejoint pas la gare de 1962), et
+        // aucun autre objet ne la rejoint.
+        if ($r->source === ManualStations::SOURCE || isset($c['sources'][ManualStations::SOURCE])) {
+            return false;
+        }
         // Une seule gare SNCF par gare ; un seul élément Wikidata, sauf doublon
         // manifeste (même nom à ≤ 100 m : « gare de X » et « gare de X (ligne Y) »).
         if (in_array($r->source, ['sncf', 'sncf_voyageurs'], true) && isset($c['sources'][$r->source])) {
@@ -464,6 +615,15 @@ class ConsolidateStations extends Command
         if (str_contains(" {$b} ", " {$a} ") || str_contains(" {$a} ", " {$b} ")) {
             return 0.9;
         }
+        // Mêmes mots dans un autre ordre (« Grignan - Chamaret » et « Chamaret-Grignan ») : la même gare à courte
+        // distance (≤ 600 m), sans lever les garde-fous des UIC et Q-id différents (0,9).
+        $ta = explode(' ', $a);
+        $tb = explode(' ', $b);
+        sort($ta);
+        sort($tb);
+        if ($ta === $tb) {
+            return 0.85;
+        }
         similar_text($a, $b, $pct);
 
         return $pct / 100;
@@ -479,7 +639,7 @@ class ConsolidateStations extends Command
 
     // ── Écriture ────────────────────────────────────────────────────────────
 
-    private function persist(): void
+    private function persist(StationMerger $merger): void
     {
         $now = now();
         $built = [];
@@ -516,6 +676,17 @@ class ConsolidateStations extends Command
         // Slugs déjà pris par les gares conservées.
         $existing = DB::table('stations')->pluck('slug', 'id')->all();
         $existingNames = DB::table('stations')->pluck('name', 'id')->all();
+        // Ce que la consolidation ne produit pas (autres noms des autres sources, clés de provenance) est reporté.
+        $ownedSources = array_values(array_unique(array_merge(array_keys(self::SOURCE_ORDER), array_map(fn ($r) => $r->source, $this->recs))));
+        $currentAlt = [];
+        $currentProv = [];
+        foreach (DB::table('stations')->get(['id', 'alt_names', 'provenance']) as $row) {
+            $alt = json_decode((string) $row->alt_names, true);
+            $prov = json_decode((string) $row->provenance, true);
+            $currentAlt[(int) $row->id] = is_array($alt) ? array_values($alt) : [];
+            $currentProv[(int) $row->id] = is_array($prov) ? $prov : [];
+        }
+        $carriedAlt = [];
         $usedSlugs = array_flip($existing);
         $keptIds = [];
 
@@ -523,9 +694,15 @@ class ConsolidateStations extends Command
             // Gare existante : id majoritaire parmi les membres déjà rattachés.
             $ids = array_filter(array_map(fn ($m) => $this->recs[$m]->station_id, $this->clusters[$cid]['members']));
             $sid = null;
-            if ($ids) {
+            $forced = $this->clusters[$cid]['kept_id'] ?? null;
+            if ($forced !== null && isset($existing[$forced]) && ! isset($keptIds[$forced])) {
+                // Fusion : la fiche gardée garde son id et son slug, quel que soit le nombre d'objets de l'autre.
+                $sid = (int) $forced;
+            } elseif ($ids) {
                 $counts = array_count_values($ids);
-                arsort($counts);
+                // À égalité, la fiche la plus ancienne (plus petit id) : un doublon créé à tort puis rapproché de la gare
+                // existante disparaît, pas la gare existante (Grignan - Chamaret 24778 et Chamaret-Grignan 23325).
+                uksort($counts, fn ($a, $b) => [$counts[$b], $a] <=> [$counts[$a], $b]);
                 // Gare connue des seules listes par ligne : l'ancienne gare d'un membre n'est reprise que si son nom
                 // ET son slug concordent (un placement corrigé ne donne pas à « Puisieux » l'id et le slug de
                 // « faubourg-de-guise », gare créée sous ce nom par un placement faux puis renommée).
@@ -543,9 +720,14 @@ class ConsolidateStations extends Command
                 }
             }
             $s['id'] = $sid;
-            if ($sid) {
+            if ($sid && ! (self::isGenericSlug((string) $existing[$sid]) && ! self::isGenericSlug(Str::slug($s['name']) ?: 'gare'))) {
                 $keptIds[$sid] = true;
             } else {
+                if ($sid) {
+                    // Gare existante au slug générique qui a maintenant un vrai nom : nouveau slug, l'ancien redirige.
+                    $keptIds[$sid] = true;
+                    $s['old_slug'] = $existing[$sid];
+                }
                 $base = Str::slug($s['name']) ?: 'gare';
                 $slug = $base;
                 if (isset($usedSlugs[$slug])) {
@@ -561,8 +743,26 @@ class ConsolidateStations extends Command
         }
         unset($s);
 
+        // Fusions : ce qui pointe vers la fiche absorbée passe à la fiche gardée, avant sa suppression (orpheline).
+        foreach ($built as $cid => $s) {
+            foreach ($s['id'] ? ($this->clusters[$cid]['absorbed_ids'] ?? []) : [] as $absorbed) {
+                if (isset($existing[$absorbed]) && ! isset($keptIds[$absorbed])) {
+                    $carriedAlt[(int) $s['id']] = [...($carriedAlt[(int) $s['id']] ?? []), ...ConsolidationCarryOver::foreignAltNames($currentAlt[(int) $absorbed] ?? [], $ownedSources)];
+                    $moved = array_filter($merger->merge((int) $absorbed, (int) $s['id']));
+                    $this->line(sprintf('  fiche %d (%s) fondue dans %d : %s', $absorbed, $existing[$absorbed], $s['id'],
+                        $moved === [] ? 'rien à reprendre' : implode(', ', array_map(fn ($k, $v) => "{$k} {$v}", array_keys($moved), $moved))));
+                }
+            }
+        }
+
         // Gares orphelines (plus aucune source) : supprimées.
         $orphans = array_diff(array_keys($existing), array_keys($keptIds));
+        // Gare orpheline dont les objets sources ont rejoint une gare conservée (doublon rapproché) : fondue dans la gare
+        // qui a reçu le plus de ses objets, comme une fusion (StationMerger) : médias, contributions, signalements,
+        // événements hors sources, bibliographie, patrimoine, quais et anciennes adresses passent à cette gare, et son
+        // adresse redirige vers elle. Supprimée sans cela, la fiche emportait ces données (clés étrangères en cascade,
+        // médias et contributions sans clé laissés vers un id disparu).
+        $this->mergeJoinedOrphans($merger, $built, $orphans, $existing);
         foreach (array_chunk($orphans, 1000) as $chunk) {
             DB::table('stations')->whereIn('id', $chunk)->delete();
         }
@@ -577,13 +777,30 @@ class ConsolidateStations extends Command
         $bar = $this->output->createProgressBar(count($built));
         foreach ($built as $cid => $s) {
             $row = array_intersect_key($s, array_flip($cols));
+            $prov = $s['provenance'];
+            if ($s['id']) {
+                $old = (int) $s['id'];
+                $carried = [...ConsolidationCarryOver::foreignAltNames($currentAlt[$old] ?? [], $ownedSources), ...($carriedAlt[$old] ?? [])];
+                $s['alt_names'] = ConsolidationCarryOver::withCarried($s['alt_names'], $carried);
+                if (ConsolidationCarryOver::revertsToPlaceName($currentAlt[$old] ?? [], (string) ($existingNames[$old] ?? ''), (string) $s['name'])) {
+                    // Nom ferroviaire posé par vff:import-station-names : la consolidation ne le rend pas au nom du lieu.
+                    $row['name'] = $existingNames[$old];
+                    $prov['name'] = $currentProv[$old]['name'] ?? $prov['name'];
+                }
+                $prov += ConsolidationCarryOver::foreignProvenance($currentProv[$old] ?? []);
+            }
             $row['alt_names'] = json_encode($s['alt_names'], JSON_UNESCAPED_UNICODE);
-            $row['provenance'] = json_encode($s['provenance']);
+            $row['provenance'] = json_encode($prov);
             $row['updated_at'] = $now;
             $geom = DB::raw(sprintf('ST_SetSRID(ST_MakePoint(%.7F, %.7F), 4326)', $s['lon'], $s['lat']));
             if ($s['id']) {
-                DB::table('stations')->where('id', $s['id'])->update($row + ['geom' => $geom]);
+                DB::table('stations')->where('id', $s['id'])->update($row + ['geom' => $geom] + (isset($s['old_slug']) ? ['slug' => $s['slug']] : []));
                 $sid = $s['id'];
+                if (isset($s['old_slug'])) {
+                    DB::table('station_redirects')->upsert([['old_slug' => $s['old_slug'], 'station_id' => $sid, 'created_at' => $now, 'updated_at' => $now]],
+                        ['old_slug'], ['station_id', 'updated_at']);
+                    $this->line(sprintf('  gare %d : slug générique %s remplacé par %s', $sid, $s['old_slug'], $s['slug']));
+                }
             } else {
                 $sid = DB::table('stations')->insertGetId($row + ['slug' => $s['slug'], 'geom' => $geom, 'created_at' => $now]);
             }
@@ -616,7 +833,8 @@ class ConsolidateStations extends Command
         // Événements issus des sources (les événements déduits sont gérés par vff:build-station-eras).
         // Les fermetures lues par vff:import-station-closures (articles Wikipédia,
         // qualificatifs Wikidata, notes OSM) sont conservées : elles ne viennent pas
-        // de station_sources. Une gare supprimée (orpheline) les perd par cascade.
+        // de station_sources. Une gare supprimée (orpheline) les perd par cascade, sauf un doublon rejoint par ses
+        // sources, fondu avant (mergeJoinedOrphans).
         // Corrections sourcées (gares_corrections.php) : gardées aussi, réappliquées par vff:build-station-eras.
         DB::table('station_events')->where('is_inferred', false)
             ->whereNotIn('source', [...ImportStationClosures::SOURCES, StationTimeline::CORRECTION])->delete();
@@ -652,14 +870,14 @@ class ConsolidateStations extends Command
         usort($wds, fn ($a, $b) => [$b->uic_code !== null, $a->dist] <=> [$a->uic_code !== null, $b->dist]);
         $wd = $wds[0] ?? null;
         $ohm = $by('ohm');
+        $manual = $by(ManualStations::SOURCE);
         $prov = [];
 
-        // Position. Gare connue seulement des listes par ligne (lignes-oubliees, schémas Wikipédia,
-        // placées par vff:import-station-sources --source=pk) : la position la plus précise.
+        // Position (fusion « position absorbed » : parmi les seuls objets de la fiche absorbée).
         $osmPos = $osmActive[0] ?? (array_values(array_filter($osm, fn ($r) => $r->lifecycle !== 'unknown'))[0] ?? ($osm[0] ?? null));
-        $listed = array_values(array_filter($members, fn ($r) => is_numeric($r->props['precision_m'] ?? null)));
-        usort($listed, fn ($a, $b) => (int) $a->props['precision_m'] <=> (int) $b->props['precision_m']);
-        $pos = $sncf ?? $sncfV ?? $osmPos ?? $wd ?? ($ohm[0] ?? ($listed[0] ?? $members[0]));
+        $pos = self::positionOf(isset($c['position_members']) ? array_map(fn ($m) => $this->recs[$m], $c['position_members']) : $members);
+        // Fusion : la position est celle que la correction a choisie, preuve à l'appui (pas « à vérifier »).
+        $merged = $c['merged'] ?? false;
         $prov['geom'] = $pos->source;
         if (is_numeric($pos->props['precision_m'] ?? null)) {
             // Précision estimée de la position (m) et méthode : pk (PK calé sur le tracé) ou commune.
@@ -672,7 +890,10 @@ class ConsolidateStations extends Command
         }
 
         // Nom.
-        $nameRec = $sncf ?? $sncfV ?? ($osmActive[0] ?? $osmPos ?? $wd ?? ($ohm[0] ?? $members[0]));
+        // Un nom générique (« Ancienne gare », « Gare », « Halte » : nom normalisé vide) ne l'emporte jamais sur le
+        // vrai nom d'une autre source (OSM w495279440 « Ancienne gare » et Wikidata Q106726094 « Saint-Geniès »).
+        $nameRec = self::firstNamed([$sncf, $sncfV, ...$osmActive, $osmPos, $wd, ...$ohm, ...$members])
+            ?? $sncf ?? $sncfV ?? ($osmActive[0] ?? $osmPos ?? $wd ?? ($ohm[0] ?? $members[0]));
         $name = $nameRec->name;
         if ($nameRec->source === 'wikidata' || ($nameRec->source !== 'sncf' && preg_match('/^(Ancienne )?(gare|halte)\b/iu', $name))) {
             $name = $this->stripPrefix($name);
@@ -684,7 +905,7 @@ class ConsolidateStations extends Command
                 continue; // nom du bâtiment (commerce, association…), pas de la gare
             }
             $n = $m->source === 'wikidata' || preg_match('/^(Ancienne )?(gare|halte)\b/iu', (string) $m->name) ? $this->stripPrefix((string) $m->name) : $m->name;
-            if ($n && StationNames::normalize($n) !== StationNames::normalize($name)) {
+            if ($n && StationNames::normalize($n) !== null && StationNames::normalize($n) !== StationNames::normalize($name)) {
                 $alt[StationNames::normalize($n)] ??= ['name' => $n, 'source' => $m->source]
                     + ($m->source === 'ohm' && ($m->opened_on || $m->closed_on) ? ['from' => substr((string) $m->opened_on, 0, 4) ?: null, 'to' => substr((string) $m->closed_on, 0, 4) ?: null] : []);
             }
@@ -703,12 +924,12 @@ class ConsolidateStations extends Command
         // Q-id d'un lien défait (action « unlink ») ignoré : tag posé sur l'objet d'une autre gare.
         $qid = $wd?->wikidata_id ?? collect($members)->pluck('qid')->filter(fn ($q) => $q && ! isset($c['unlinked'][$q]))->first();
         if ($qid) {
-            $prov['wikidata_id'] = $wd ? 'wikidata' : 'osm';
+            $prov['wikidata_id'] = $wd ? 'wikidata' : (collect($members)->contains(fn ($r) => $r->linked && $r->qid === $qid) ? 'correction' : 'osm');
         }
         $osmNode = collect($osm)->first(fn ($r) => str_starts_with($r->source_ref, 'n'));
 
         // État actuel.
-        [$status, $lifecycle, $statusSrc] = $this->currentState($sncf, $osm, $osmActive, $wd, $ohm, $members[0]->source, $sncfV);
+        [$status, $lifecycle, $statusSrc] = $this->currentState($sncf, $osm, $osmActive, $wd, $ohm, $members[0]->source, $sncfV, $manual);
         $prov['status'] = $statusSrc;
 
         // Événements par source + dates retenues.
@@ -719,6 +940,7 @@ class ConsolidateStations extends Command
             'wikidata' => 'https://www.wikidata.org/wiki/'.$r->source_ref,
             'osm' => 'https://www.openstreetmap.org/'.['n' => 'node', 'w' => 'way', 'r' => 'relation'][$r->source_ref[0]].'/'.substr($r->source_ref, 1),
             'ohm' => 'https://www.openhistoricalmap.org/'.['n' => 'node', 'w' => 'way', 'r' => 'relation'][$r->source_ref[0]].'/'.substr($r->source_ref, 1),
+            ManualStations::SOURCE => $r->props['source_url'] ?? null,
             default => null,
         };
         if ($wd) {
@@ -777,10 +999,23 @@ class ConsolidateStations extends Command
         if ($wd && $wd->closed_on) {
             $close[] = [$wd->closed_on, $wd->closed_precision, 'wikidata'];
         }
+        // Gare saisie à la main : dates et source citée (la citation et le motif restent dans station_sources).
+        foreach ($manual as $r) {
+            if ($r->opened_on) {
+                $events[] = ['type' => 'opening', 'event_date' => $r->opened_on, 'date_precision' => $r->opened_precision,
+                    'source' => ManualStations::SOURCE, 'source_ref' => $r->source_ref, 'source_url' => $url($r), 'note' => $r->props['quote'] ?? null];
+                $open[] = [$r->opened_on, $r->opened_precision, ManualStations::SOURCE];
+            }
+            if ($r->closed_on) {
+                $events[] = ['type' => 'closure', 'event_date' => $r->closed_on, 'date_precision' => $r->closed_precision,
+                    'source' => ManualStations::SOURCE, 'source_ref' => $r->source_ref, 'source_url' => $url($r), 'note' => $r->props['quote'] ?? null];
+                $close[] = [$r->closed_on, $r->closed_precision, ManualStations::SOURCE];
+            }
+        }
 
         $pick = function (array $cands) {
             $rank = ['day' => 3, 'month' => 2, 'year' => 1];
-            $srcRank = ['wikidata' => 3, 'ohm' => 2, 'osm' => 1];
+            $srcRank = [ManualStations::SOURCE => 4, 'wikidata' => 3, 'ohm' => 2, 'osm' => 1];
             usort($cands, fn ($a, $b) => [$rank[$b[1]] ?? 0, $srcRank[$b[2]] ?? 0] <=> [$rank[$a[1]] ?? 0, $srcRank[$a[2]] ?? 0]);
 
             return $cands[0] ?? null;
@@ -817,10 +1052,31 @@ class ConsolidateStations extends Command
             'provenance' => $prov,
             'position_source' => $pos->source,
             'position_spread_m' => $spread,
-            'position_flagged' => $spread > 100,
+            'position_flagged' => $spread > 100 && ! $merged,
             'sources_count' => count($members),
             'events' => $events,
         ];
+    }
+
+    /**
+     * Objet source qui donne la position d'une gare : SNCF > SNCF voyageurs > OSM (en service, puis désaffecté,
+     * puis bâtiment) > Wikidata (celui qui porte l'UIC, puis le premier) > OHM > liste par ligne la plus précise
+     * (lignes-oubliees, schémas Wikipédia, placées par vff:import-station-sources --source=pk) > premier objet.
+     *
+     * @param  non-empty-list<object>  $members
+     */
+    private static function positionOf(array $members): object
+    {
+        $by = fn (string $src) => array_values(array_filter($members, fn ($r) => $r->source === $src));
+        $osm = $by('osm');
+        $osmPos = array_values(array_filter($osm, fn ($r) => $r->lifecycle === 'active'))[0]
+            ?? (array_values(array_filter($osm, fn ($r) => $r->lifecycle !== 'unknown'))[0] ?? ($osm[0] ?? null));
+        $wds = $by('wikidata');
+        usort($wds, fn ($a, $b) => [$b->uic_code !== null, $a->dist ?? 0] <=> [$a->uic_code !== null, $b->dist ?? 0]);
+        $listed = array_values(array_filter($members, fn ($r) => is_numeric($r->props['precision_m'] ?? null)));
+        usort($listed, fn ($a, $b) => (int) $a->props['precision_m'] <=> (int) $b->props['precision_m']);
+
+        return $by('sncf')[0] ?? $by('sncf_voyageurs')[0] ?? $osmPos ?? $wds[0] ?? $by('ohm')[0] ?? $listed[0] ?? $members[0];
     }
 
     /**
@@ -830,7 +1086,7 @@ class ConsolidateStations extends Command
      *
      * @return array{0: string, 1: string, 2: string}
      */
-    private function currentState(?object $sncf, array $osm, array $osmActive, ?object $wd, array $ohm, string $fallbackSource, ?object $sncfV = null): array
+    private function currentState(?object $sncf, array $osm, array $osmActive, ?object $wd, array $ohm, string $fallbackSource, ?object $sncfV = null, array $manual = []): array
     {
         if ($sncfV && ! $sncf?->passenger) {
             // Gare de voyageurs SNCF (jeu gares-de-voyageurs) : ouverte aux voyageurs.
@@ -877,6 +1133,10 @@ class ConsolidateStations extends Command
         if ($ohm && collect($ohm)->every(fn ($r) => $r->closed_on)) {
             return ['gone', 'historic', 'ohm'];
         }
+        if ($fallbackSource === ManualStations::SOURCE) {
+            // Gare saisie à la main : fermée si la source donne une fermeture, sinon en service.
+            return array_filter($manual, fn ($r) => $r->closed_on) ? ['gone', 'historic', ManualStations::SOURCE] : ['active', 'active', ManualStations::SOURCE];
+        }
         if ($osm) {
             // Bâtiment « train_station » seul, sans tag ferroviaire : ancienne gare probable.
             return ['gone', 'unknown', 'osm'];
@@ -903,6 +1163,75 @@ class ConsolidateStations extends Command
 
         return ($t['usage'] ?? null) === 'tourism' || ($t['tourism'] ?? null) === 'yes'
             || ($t['railway:preserved'] ?? null) === 'yes';
+    }
+
+    /**
+     * Gares orphelines dont des objets sources ont rejoint une gare conservée (doublon rapproché, Grignan - Chamaret
+     * 24778 et Chamaret-Grignan 23325) : chacune est fondue (StationMerger) dans la gare conservée qui a reçu le plus de
+     * ses objets, la plus ancienne à égalité, avant sa suppression. Les fiches déjà fondues par l'action « merge »
+     * (`absorbed_ids`) ne le sont pas deux fois.
+     *
+     * @param  array<int, array<string, mixed>>  $built  gare construite par groupe (`id` : fiche conservée, null : nouvelle)
+     * @param  array<int, int>  $orphans  fiches existantes qu'aucun groupe ne garde
+     * @param  array<int, string>  $existing  slug de chaque fiche existante
+     */
+    private function mergeJoinedOrphans(StationMerger $merger, array $built, array $orphans, array $existing): void
+    {
+        $orphanSet = array_flip($orphans);
+        $absorbed = [];
+        /** @var array<int, array<int, int>> $joined fiche orpheline => [fiche conservée => objets reçus] */
+        $joined = [];
+        foreach ($built as $cid => $s) {
+            if (! $s['id']) {
+                continue;
+            }
+            foreach ($this->clusters[$cid]['absorbed_ids'] ?? [] as $a) {
+                $absorbed[(int) $a] = true;
+            }
+            foreach ($this->clusters[$cid]['members'] as $m) {
+                $old = $this->recs[$m]->station_id;
+                if ($old !== null && isset($orphanSet[(int) $old])) {
+                    $joined[(int) $old][(int) $s['id']] = ($joined[(int) $old][(int) $s['id']] ?? 0) + 1;
+                }
+            }
+        }
+        foreach ($joined as $orphan => $targets) {
+            if (isset($absorbed[$orphan])) {
+                continue;
+            }
+            uksort($targets, fn (int $a, int $b): int => [$targets[$b], $a] <=> [$targets[$a], $b]);
+            $kept = (int) array_key_first($targets);
+            $moved = array_filter($merger->merge($orphan, $kept));
+            $this->line(sprintf('  fiche %d (%s) rejointe par ses sources, fondue dans %d : %s', $orphan, $existing[$orphan] ?? '?', $kept,
+                $moved === [] ? 'rien à reprendre' : implode(', ', array_map(fn ($k, $v) => "{$k} {$v}", array_keys($moved), $moved))));
+        }
+    }
+
+    /**
+     * Premier objet dont le nom n'est pas générique (nom normalisé non vide), dans l'ordre de priorité donné.
+     *
+     * @param  list<?object>  $candidates
+     */
+    private static function firstNamed(array $candidates): ?object
+    {
+        foreach ($candidates as $r) {
+            if ($r !== null && StationNames::normalize((string) $r->name) !== null) {
+                return $r;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Slug tiré d'un nom générique (« ancienne-gare », « gare-24 », « halte-2 ») : la gare le quitte dès qu'elle a un
+     * vrai nom, et l'ancienne adresse redirige.
+     */
+    public static function isGenericSlug(string $slug): bool
+    {
+        $base = preg_replace('/(-(\d{2,3}|2[ab]))?(-\d+)?$/', '', $slug);
+
+        return $base !== '' && StationNames::normalize(str_replace('-', ' ', (string) $base)) === null;
     }
 
     private function stripPrefix(string $name): string

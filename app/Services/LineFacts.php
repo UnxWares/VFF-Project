@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Services\Sncf\LineInfrastructure;
 use App\Support\FrenchDepartments;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -62,8 +63,13 @@ final class LineFacts
         } elseif ($encyclopedia->gauge_mm_default) {
             $facts[] = $wd(['key' => 'gauge', 'mm' => (int) $encyclopedia->gauge_mm_default]);
         }
-        if ($encyclopedia->nb_voies_default) {
-            $facts[] = $wd(['key' => 'tracks', 'n' => (int) $encyclopedia->nb_voies_default]);
+        // Nombre de voies : régime d'exploitation de SNCF Réseau (aujourd'hui) quand il l'établit et ne contredit pas
+        // la fiche ; sinon le nombre de la fiche, avec sa source.
+        $known = $encyclopedia->nb_voies_default ? (int) $encyclopedia->nb_voies_default : null;
+        if ($tracks = app(LineInfrastructure::class)->trackFact((int) $line->id, $known)) {
+            $facts[] = $tracks;
+        } elseif ($known !== null) {
+            $facts[] = $wd(['key' => 'tracks', 'n' => $known]);
         }
         $speed = $stats['max_speed_kmh'] ?? null;
         if ($speed) {
@@ -124,6 +130,7 @@ final class LineFacts
         }
         $note = match (true) {
             $f['scope'] === 'item' => $g('note_item'),
+            $f['source'] === 'sncf' && $f['key'] === 'tracks' && ($f['km'] ?? null) === null => $g('note_sncf_tracks'),
             $f['source'] === 'sncf' && ($f['km'] ?? null) !== null => $g($f['as_of'] === 'today' ? 'note_sncf_today_part' : 'note_sncf_era_part',
                 ['km' => $num((float) $f['km']), 'year' => (string) $f['as_of']]),
             $f['source'] === 'sncf' => $g($f['as_of'] === 'today' ? 'note_sncf_today' : 'note_sncf_era', ['year' => (string) $f['as_of']]),
@@ -153,17 +160,19 @@ final class LineFacts
             // Un contour de commune invalide (anneau qui se recoupe : 18 sur 35 014 à l'import) faisait
             // échouer ST_Intersection (GEOS TopologyException, erreur 500 sur la fiche de 750000) : il est
             // réparé à la volée ; les contours valides sont pris tels quels, leur résultat ne change pas.
+            // Tracé par tracé (chaque tracé distinct de toutes les ères), et non la ligne fusionnée : même somme de
+            // longueurs, mais l'index des contours ne retient que les communes proches de chaque tracé, et chaque
+            // intersection porte sur un tracé court (Paris - Marseille : 0,45 s au lieu de 2,7 s, mêmes mètres).
             foreach (DB::select(<<<'SQL'
                 WITH seg AS (SELECT DISTINCT geom FROM line_segments WHERE line_id = ?),
-                     u AS (SELECT ST_LineMerge(ST_Collect(geom)) AS g FROM seg),
-                     c AS (SELECT cc.departement,
+                     c AS (SELECT cc.departement, seg.geom AS g,
                                   CASE WHEN ST_IsValid(cc.geom) THEN cc.geom ELSE ST_MakeValid(cc.geom) END AS geom
-                           FROM commune_contours cc, u
-                           WHERE cc.departement IS NOT NULL AND ST_Intersects(cc.geom, u.g))
-                SELECT c.departement AS code, ROUND(SUM(ST_Length(ST_Intersection(c.geom, u.g)::geography)))::int AS m
-                FROM c, u
-                GROUP BY c.departement
-                HAVING SUM(ST_Length(ST_Intersection(c.geom, u.g)::geography)) >= ?
+                           FROM seg JOIN commune_contours cc
+                             ON cc.departement IS NOT NULL AND ST_Intersects(cc.geom, seg.geom))
+                SELECT departement AS code, ROUND(SUM(ST_Length(ST_Intersection(geom, g)::geography)))::int AS m
+                FROM c
+                GROUP BY departement
+                HAVING SUM(ST_Length(ST_Intersection(geom, g)::geography)) >= ?
                 ORDER BY 2 DESC
             SQL, [$lineId, self::DEPARTMENT_MIN_M]) as $r) {
                 if ($d = FrenchDepartments::find((string) $r->code)) {

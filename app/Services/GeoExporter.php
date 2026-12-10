@@ -7,6 +7,8 @@ use App\Models\Era;
 use App\Services\TraceExport\LineTraceExport;
 use App\Support\Lgv;
 use App\Support\MapTiles;
+use App\Support\RedistributableDates;
+use App\Support\SpeedClass;
 use App\Support\TrackPriority;
 use Illuminate\Support\Facades\DB;
 
@@ -38,13 +40,16 @@ class GeoExporter
 
         $lgv = Lgv::sql('l', 'ls');
         $open = $this->traceRights->sqlRedistributable('ls.source');
+        $gaugeKept = app(RedistributableDates::class)->gaugeKept('ls');
         $cursor = DB::cursor(<<<SQL
             SELECT
                 ls.id, ls.line_id, l.slug AS line_slug, l.name AS line_name, l.code AS line_code,
                 {$lgv} AS is_lgv,
                 l.network,
                 ls.status, ls.traffic_type, ls.max_speed_kmh, ls.electrified,
-                ls.voltage_v, ls.gauge_mm, ls.is_heritage, ls.heritage_kind, ls.operator,
+                ls.voltage_v, ls.is_heritage, ls.heritage_kind, ls.operator,
+                -- Écartement lu dans une source non commerciale : nul (RedistributableDates::gaugeKept).
+                CASE WHEN {$gaugeKept} THEN ls.gauge_mm END AS gauge_mm,
                 ls.source, ls.source_trace_id,
                 CASE WHEN {$open} THEN ST_AsGeoJSON(ls.geom, 6) END AS geometry
             FROM line_segments ls
@@ -244,9 +249,21 @@ class GeoExporter
                     COALESCE(l.max_speed_kmh, ls.max_speed_kmh) AS line_max_speed,
                     COALESCE(l.electrified, ls.electrified) AS line_electrified,
                     COALESCE(l.voltage_v, ls.voltage_v) AS line_voltage_v,
+                    {$this->speedClassSql()} AS speed_class,
                     NULLIF({$drawRank}, 0) AS draw_rank,
                     NULLIF(part.covered, FALSE) AS covered,
         SQL;
+    }
+
+    /**
+     * Classe de vitesse maximale d'une portion en service (coloration « Vitesse maximale » de la carte, voir
+     * App\Support\SpeedClass) : 1 jusqu'à 100 km/h, 2 de 101 à 160, 3 de 161 à 220, 4 au-delà ; NULL (absente
+     * de l'entité) pour une portion sans vitesse connue ou hors service. Un entier sur un octet, pas la vitesse
+     * elle-même : les portions voisines de la même classe restent réunies dans la tuile allégée.
+     */
+    private function speedClassSql(): string
+    {
+        return SpeedClass::sql('ls.max_speed_kmh', "ls.status IN ('in_service', 'single_track', 'service_track')");
     }
 
     /**
@@ -286,7 +303,8 @@ class GeoExporter
             SELECT
                 s.id, s.slug, s.name, s.type, se.status, se.uncertain, se.note,
                 s.city, s.department_code, s.uic_code,
-                EXTRACT(YEAR FROM s.opened_at)::int AS opened_year,
+                EXTRACT(YEAR FROM s.opened_at)::int AS opened_year, s.opened_precision,
+                s.provenance->>'opened_after' AS opened_after,
                 EXTRACT(YEAR FROM s.closed_at)::int AS closed_year, s.closed_at, s.closed_precision,
                 s.provenance->>'closed_after' AS closed_after,
                 ST_AsGeoJSON(s.geom, 6)::json AS geometry
@@ -320,6 +338,10 @@ class GeoExporter
                     'department_code' => $row->department_code,
                     'uic' => $row->uic_code,
                     'opened_year' => $row->opened_year,
+                    // Ouverture encadrée (précision range : correction sourcée, règle G3) : entre opened_after + 1
+                    // et opened_year, la borne haute ; opened_after nul pour toute autre précision.
+                    'opened_precision' => $row->opened_year !== null ? ($row->opened_precision ?? 'day') : null,
+                    'opened_after' => $row->opened_precision === StationTimeline::RANGE && is_numeric($row->opened_after) ? (int) $row->opened_after : null,
                     // Date de fermeture retenue, la même que la fiche gare et la fiche ligne
                     // (StationTimeline::resolveClosure) ; précision range : fermée après closed_after.
                     'closed_year' => $row->closed_year,

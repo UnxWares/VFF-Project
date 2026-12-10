@@ -5,6 +5,7 @@
      * Sert à la galerie et à l'image de la Genèse.
      */
     import { Link } from '@inertiajs/svelte';
+    import { commonsSrc } from '$lib/commonsImage.js';
     import { i18n } from '$lib/i18n.js';
     import { decadeOf } from '$lib/typo.js';
     import { conciseAlt, figureLabel } from '$lib/altText.js';
@@ -21,7 +22,7 @@
             ? $i18n.t('home.archives.decade', { decade: decadeOf(media.year, $i18n.language) })
             : String(media.year),
     );
-    // RGAA 1.9 : la figure reprend sa légende (role="group" admis par le RGAA, + aria-label) ; l'alt reste court (1.3.9).
+    // RGAA 1.9 : la figure reprend sa légende (aria-label sur le figure) ; l'alt reste court (1.3.9).
     const legend = $derived(
         figureLabel([
             yearText,
@@ -34,11 +35,11 @@
     );
 </script>
 
-<figure class="vff-figure archive" role="group" aria-label={legend}>
+<figure class="vff-figure archive" aria-label={legend}>
     <img
-        src={media.thumb_url}
+        src={commonsSrc(media.thumb_url)}
         srcset={media.display_url
-            ? `${media.thumb_url} 500w, ${media.display_url} 1280w`
+            ? `${commonsSrc(media.thumb_url)} 500w, ${commonsSrc(media.display_url)} 1280w`
             : undefined}
         {sizes}
         alt={conciseAlt(media.caption)}

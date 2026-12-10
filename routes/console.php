@@ -3,6 +3,8 @@
 use App\Models\AuditEvent;
 use App\Models\DatabaseNotification;
 use App\Models\ErrorReport;
+use App\Support\Scheduling\SchedulerStatus;
+use Illuminate\Console\Scheduling\CallbackEvent;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -27,9 +29,9 @@ Artisan::command('inspire', function () {
 | Tâches planifiées
 |--------------------------------------------------------------------------
 |
-| Déclenchées par `php artisan schedule:run` chaque minute (cron en production,
-| timer systemd utilisateur en développement : cf. docs/PLANIFICATION.md et
-| deploy/systemd/).
+| Déclenchées par `php artisan schedule:run` chaque minute (minuteur systemd en
+| production, deploy/systemd/production/ ; rien sur le poste de développement :
+| cf. docs/PLANIFICATION.md et docs/MISE-EN-PRODUCTION.md).
 |
 | Ère courante (« 2030 » = état du réseau au jour même) : recalcul des seules
 | lignes et gares dont un événement est daté depuis le dernier passage. Premier
@@ -44,6 +46,15 @@ Schedule::command('vff:refresh-current-era')
     ->timezone('Europe/Paris')
     // Pas de runInBackground : avec bin/php, le conteneur s'arrête à la fin de schedule:run.
     ->withoutOverlapping(180);
+
+// Chiffres rangés sans expiration (départements, compagnies, couverture) : recalculés dès que les données ont
+// changé et se sont calmées depuis 10 minutes (une application en base les change en continu). Les pages
+// lisent la dernière valeur en attendant. Production seulement.
+Schedule::command('vff:refresh-stale-figures')
+    ->name('vff:refresh-stale-figures')
+    ->everyTenMinutes()
+    ->environments(['production'])
+    ->withoutOverlapping(60);
 
 /*
 | Engagements de la politique de confidentialité (production seulement : aucune tâche planifiée
@@ -90,3 +101,73 @@ Schedule::command('model:prune', ['--model' => [ErrorReport::class]])
     ->dailyAt('05:55')
     ->timezone('Europe/Paris')
     ->environments(['production']);
+
+// Cache disque du relais des vignettes de Commons (config commons_proxy) : vignettes périmées et taille
+// maximale, toutes les heures, seulement quand le relais est activé.
+Schedule::command('vff:commons-cache-prune')
+    ->name('vff:commons-cache-prune')
+    ->hourlyAt(20)
+    ->environments(['production'])
+    ->when(fn (): bool => (bool) config('commons_proxy.enabled'))
+    ->withoutOverlapping(30);
+
+// Liste des fichiers de Commons cités par VFF, seuls servis par le relais (CommonsAllowlist) : reconstruite
+// toutes les dix minutes (lecture seule de la base), pour qu'une image ajoutée soit servie sans attendre.
+Schedule::command('vff:commons-allowlist --refresh')
+    ->name('vff:commons-allowlist')
+    ->everyTenMinutes()
+    ->environments(['production'])
+    ->when(fn (): bool => (bool) config('commons_proxy.enabled'))
+    ->withoutOverlapping(15);
+
+/*
+| Battement et entretien général (production seulement, sauf le battement).
+|
+| Battement : toutes les cinq minutes, il prouve que `schedule:run` tourne ; le contrôle `scheduler` de
+| /up/details (HealthController) passe à `degraded` s'il s'arrête ou si le recalcul de l'ère courante a
+| manqué une nuit (config/monitoring.php, docs/PLANIFICATION.md).
+|
+| Entretien : jetons d'API (Sanctum) expirés depuis plus d'un jour (ils expirent un an après leur création
+| ou leur renouvellement), jetons de réinitialisation de mot de passe périmés, travaux échoués de plus de
+| 30 jours. Les sessions sont dans Valkey (SESSION_DRIVER=redis) et expirent seules ; les livraisons de
+| webhooks sont élaguées à chaque envoi (WebhookSubscriptions::pruneLog) ; les erreurs JavaScript du
+| navigateur vont dans un journal tournant, pas dans une table.
+*/
+
+Schedule::call(SchedulerStatus::beat(...))
+    ->name('vff:scheduler-heartbeat')
+    ->everyFiveMinutes();
+
+Schedule::command('sanctum:prune-expired', ['--hours' => 24])
+    ->name('sanctum:prune-expired')
+    ->dailyAt('04:05')
+    ->timezone('Europe/Paris')
+    ->environments(['production']);
+
+Schedule::command('auth:clear-resets')
+    ->name('auth:clear-resets')
+    ->dailyAt('04:10')
+    ->timezone('Europe/Paris')
+    ->environments(['production']);
+
+Schedule::command('queue:prune-failed', ['--hours' => 720])
+    ->name('queue:prune-failed')
+    ->dailyAt('04:15')
+    ->timezone('Europe/Paris')
+    ->environments(['production']);
+
+/*
+| Toutes les tâches de commande : une seule exécution à la fois sur l'ensemble des serveurs (cache
+| partagé, Valkey), sortie ajoutée à storage/logs/schedule.log, échec signalé (journal puis
+| exception rapportée, donc GlitchTip ou Bugsink si configuré). Le battement, une tâche de rappel,
+| tourne sur chaque serveur.
+*/
+foreach (Schedule::events() as $event) {
+    if ($event instanceof CallbackEvent) {
+        continue;
+    }
+    $task = (string) ($event->description ?? $event->command);
+    $event->onOneServer()
+        ->appendOutputTo(storage_path('logs/schedule.log'))
+        ->onFailure(SchedulerStatus::failureReporter($task));
+}

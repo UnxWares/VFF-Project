@@ -75,6 +75,21 @@ return [
             'consulted_on' => '2026-11-21',
             'note' => 'Élément de données utilisé par l\'import (date, 8 morts, commune de Lisieux) ; non relu.',
         ],
+        'kb-1898-08-16-l-e-bosch' => [
+            'provider' => 'delpher',
+            'kind' => 'press',
+            'reliability' => 'press',
+            'title' => 'Verspreide berichten (Lisieux)',
+            'publisher' => 'L.E. Bosch & Zoon (Delpher, Koninklijke Bibliotheek)',
+            'author' => null,
+            'published' => '1898-08-16',
+            'locator' => 'rubrique « Verspreide berichten », texte OCR',
+            'url' => 'http://resolver.kb.nl/resolve?urn=MMUTRA04:253161096:mpeg21:a00014:ocr',
+            'access' => 'open',
+            'consulted_on' => '2026-11-23',
+            'note' => 'Brève du 16 août : dimanche matin, un train déraille près de Lisieux, voitures de troisième classe brisées ; sept morts et 41 blessés, trois blessés proches de la mort.',
+            'facts' => ['date' => '1898-08-14', 'commune_insee' => '14366', 'deaths' => 7, 'deaths_provisional' => true],
+        ],
     ],
     'sections' => [
         'circumstances' => [
@@ -105,6 +120,12 @@ return [
                 'en' => 'Uninjured passengers walked to Lisieux station to raise the alarm; doctors and soldiers of the 119th Infantry Regiment organised the rescue. Traffic resumed on one track at noon and on both tracks at 10 pm. The Minister of Public Works visited the site.',
                 'de' => 'Unverletzte Reisende gingen zu Fuß zum Bahnhof Lisieux, um Alarm zu schlagen; Ärzte und Soldaten des 119. Infanterieregiments organisierten die Hilfe. Der Verkehr lief mittags auf einem Gleis und um 22 Uhr auf beiden Gleisen wieder an. Der Minister für öffentliche Arbeiten kam an die Unglücksstelle.',
                 'sources' => ['wp-lisieux'],
+            ],
+            [
+                'fr' => 'Un journal néerlandais du 16 août 1898 annonce sept morts et 41 blessés pour le déraillement de dimanche matin près de Lisieux, bilan provisoire inférieur à celui de la fiche (8).',
+                'en' => 'A Dutch newspaper of 16 August 1898 reports seven dead and 41 injured in the derailment of Sunday morning near Lisieux, a provisional toll below the record\'s (8).',
+                'de' => 'Eine niederländische Zeitung vom 16. August 1898 meldet sieben Tote und 41 Verletzte bei der Entgleisung am Sonntagmorgen bei Lisieux, eine vorläufige Zahl unter der der Datenbank (8).',
+                'sources' => ['kb-1898-08-16-l-e-bosch'],
             ],
         ],
         'causes' => [
@@ -141,6 +162,12 @@ return [
                 'en' => 'The accident is located at Saint-Jacques, at the place called Lieu Galant, not in Lisieux itself; it is also cited as Glos-sur-Lisieux or Saint-Mards-de-Fresne. The record, attached to the commune of Lisieux, is therefore approximate.',
                 'de' => 'Der Unfall liegt in Saint-Jacques an der Stelle Lieu Galant und nicht in Lisieux selbst; er wird auch als Glos-sur-Lisieux oder Saint-Mards-de-Fresne bezeichnet. Die der Gemeinde Lisieux zugeordnete Karteikarte ist daher nur ungefähr.',
                 'sources' => ['wp-lisieux', 'wp-liste-1890'],
+            ],
+            [
+                'fr' => 'Bilan tranché : la fiche garde 8 morts. Le journal de Saumur du 18 août 1898 donne 7 morts et 40 blessés au premier compte ; l\'article détaillé de Wikipédia compte sept morts dans les voitures du milieu et un huitième décédé plus d\'un an plus tard. Un chiffre de 10 morts, relevé lors d\'une recherche de presse, n\'a pu être relu dans aucun document : il n\'est pas retenu.',
+                'en' => 'Toll settled: the record keeps 8 dead. The Saumur newspaper of 18 August 1898 gives 7 dead and 40 injured at the first count; the detailed Wikipedia article counts seven dead in the middle carriages and an eighth who died more than a year later. A figure of 10 dead, noted during a press search, could not be read again in any document: it is not retained.',
+                'de' => 'Bilanz geklärt: Der Datensatz behält 8 Tote. Die Zeitung aus Saumur vom 18. August 1898 nennt beim ersten Zählen 7 Tote und 40 Verletzte; der ausführliche Wikipedia-Artikel zählt sieben Tote in den mittleren Wagen und einen achten, der mehr als ein Jahr später starb. Eine bei einer Pressesuche notierte Zahl von 10 Toten konnte in keinem Dokument wieder gelesen werden: Sie wird nicht übernommen.',
+                'sources' => ['echo-saumurois-1898-08-18', 'wp-lisieux', 'wp-liste-1890'],
             ],
         ],
     ],

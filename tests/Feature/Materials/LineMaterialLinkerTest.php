@@ -50,7 +50,7 @@ class LineMaterialLinkerTest extends TestCase
         DB::table('wikidata_lines')->insert(['qid' => 'Q3240003', 'category' => 'line', 'line_id' => $this->luneville->id, 'fetched_at' => now()]);
     }
 
-    private function linker(?LineMaterialExclusions $exclusions = null): LineMaterialLinker
+    private function linker(?LineMaterialExclusions $exclusions = null, bool $planned = true): LineMaterialLinker
     {
         $cache = new InMemorySourceCache;
         $wikidata = new class(new CommonsClient(0), $cache, WikidataMaterialRules::default(), 0) extends WikidataMaterialSource
@@ -72,6 +72,8 @@ class LineMaterialLinkerTest extends TestCase
                     'wikipedia_materials' => [
                         'BB 15000' => ['title' => 'BB 15000', 'revid' => 2, 'wikitext' => "== Services effectués ==\nLa mise en service de la [[LGV Est européenne]] libère les BB 15000.\nElles circulent sur la [[ligne de Lunéville à Saint-Dié]]."],
                         // Sous-série dont le titre renvoie vers l'article d'une autre (comme Z 56500 vers Regio 2N).
+                        'Z 31500' => ['title' => 'Z 31500', 'revid' => 3, 'wikitext' => "== Dessertes réalisées ou prévues ==\n=== Normandie ===\nCes rames assurent la desserte de la [[ligne de Paris à Strasbourg]].\nElles circuleront aussi sur la [[ligne de Lunéville à Saint-Dié]] à partir de 2031.\nLes quais de la [[ligne d'Épinal à Bussang]] ont été mis aux normes.\nElles desservent la [[gare de Lunéville]].\nUn train circule sur le [[Réseau express régional d'Île-de-France|RER]].\nLa ligne [[LGV Est européenne]] est citée en passant.\n=== Autre ===\nLes rames commandées par la région assurent la desserte de la [[ligne de Lyon à Genève]]."],
+                        'Z 99900' => ['title' => 'Z 99900', 'revid' => 4, 'wikitext' => "== Dessertes prévues et commandes ==\nCes rames assurent la desserte de la [[ligne de Paris à Strasbourg]]."],
                         'BB 15055' => ['title' => 'BB 15000', 'revid' => 2, 'wikitext' => "== Services effectués ==\nElles circulent sur la [[ligne de Lunéville à Saint-Dié]].\nLa BB15055 roule sur la [[ligne de Paris à Strasbourg]]."],
                     ],
                 ][$cacheName];
@@ -90,7 +92,7 @@ class LineMaterialLinkerTest extends TestCase
             }
         };
 
-        return new LineMaterialLinker($wikidata, $wikipedia, exclusions: $exclusions);
+        return new LineMaterialLinker($wikidata, $wikipedia, exclusions: $exclusions, plannedSections: $planned);
     }
 
     public function test_links_come_only_from_sources_with_their_evidence(): void
@@ -127,6 +129,43 @@ class LineMaterialLinkerTest extends TestCase
 
         $shared = LineMaterialLinker::attributes([['kind' => 'wikipedia_line_article', 'section' => 'Matériel roulant', 'shared_article' => true, 'url' => 'u']]);
         $this->assertSame('low', $shared['confidence'], 'article qui décrit plusieurs lignes');
+    }
+
+    /**
+     * Import du 25/11/2026 : le lien 830000 × X 4200 a gagné des relations sans date (« Marseille - Cerbère »,
+     * « Marseille - Port-de-Bouc - Cavaillon - Avignon-Centre »), et la sixième preuve, « Nîmes - Avignon (de 1982 à
+     * 1985) », est tombée des cinq gardées : vff:import-material-periods ne lit les périodes que dans les preuves
+     * gardées et allait retirer celle de 1982 à 1985. Une preuve datée passe avant les preuves sans date.
+     */
+    public function test_a_dated_relation_beyond_the_five_kept_proofs_takes_the_place_of_an_undated_one(): void
+    {
+        $url = 'https://fr.wikipedia.org/w/index.php?title=X_4200&oldid=240776671';
+        $relation = fn (string $label, int $era, ?array $period = null): array => array_filter([
+            'url' => $url, 'kind' => 'wikipedia_material_article', 'quote' => $label, 'revid' => 240776671,
+            'route' => ['kind' => 'relation', 'label' => $label, 'era_year' => $era], 'period' => $period,
+            'article' => 'X 4200', 'section' => 'Services effectués > Lignes parcourues',
+        ], fn ($v): bool => $v !== null);
+        $years = fn (string $from, ?string $to): array => ['from' => ['date' => $from, 'precision' => 'year'], 'to' => $to === null ? null : ['date' => $to, 'precision' => 'year'], 'confidence' => 'medium'];
+        $evidence = [
+            $relation('Marseille-Saint-Charles - Nîmes - Alès - Clermont-Ferrand - Mont-Dore', 1950, $years('1959-05-31', null)),
+            $relation('Marseille - Cerbère', 1970),
+            $relation('Marseille-Saint-Charles - Nîmes - Alès - Clermont-Ferrand - Mont-Dore', 1950, $years('1959-01-01', '1978-01-01')),
+            $relation('Marseille - Nîmes - Cerbère', 1950),
+            $relation('Marseille - Port-de-Bouc - Cavaillon - Avignon-Centre', 1970),
+            $relation('Avignon - Nîmes', 1970),
+            $relation('Nîmes - Avignon', 1980, $years('1982-01-01', '1985-01-01')),
+        ];
+
+        $kept = LineMaterialLinker::attributes($evidence)['evidence'];
+
+        $this->assertCount(5, $kept);
+        $this->assertContains($evidence[6], $kept, 'la période de 1982 à 1985 reste lisible');
+        $this->assertNotContains($evidence[4], $kept, 'elle prend la place de la dernière preuve sans date');
+        $this->assertSame([$evidence[0], $evidence[1], $evidence[2], $evidence[3], $evidence[6]], $kept, 'ordre gardé, première preuve inchangée');
+
+        // Cinq preuves datées : rien à remplacer, la sixième reste de côté.
+        $allDated = array_fill(0, 5, $evidence[6]);
+        $this->assertSame($allDated, LineMaterialLinker::attributes([...$allDated, $evidence[0]])['evidence']);
     }
 
     public function test_a_train_cited_as_the_replacement_of_another_is_not_a_direct_source(): void
@@ -254,6 +293,36 @@ class LineMaterialLinkerTest extends TestCase
         $this->assertArrayHasKey("{$this->luneville->id}:{$this->bb15000->id}", $links, 'l\'article est celui de la BB 15000 : toutes ses phrases valent pour elle');
         $this->assertArrayNotHasKey("{$this->luneville->id}:{$bb15055->id}", $links, 'phrase qui ne nomme pas la BB 15055');
         $this->assertArrayHasKey("{$strasbourg->id}:{$bb15055->id}", $links, 'phrase qui nomme la BB 15055 (« BB15055 »)');
+    }
+
+    public function test_direct_line_links_of_a_realised_or_planned_section_are_read_with_caution(): void
+    {
+        $strasbourg = Line::factory()->create(['slug' => 'rfn-70000', 'name' => 'Ligne de Paris à Strasbourg', 'wikipedia_title' => 'Ligne de Paris à Strasbourg']);
+        $epinal = Line::factory()->create(['slug' => 'rfn-60000', 'name' => "Ligne d'Épinal à Bussang", 'wikipedia_title' => "Ligne d'Épinal à Bussang"]);
+        $lyon = Line::factory()->create(['slug' => 'rfn-90000', 'name' => 'Ligne de Lyon à Genève', 'wikipedia_title' => 'Ligne de Lyon à Genève']);
+        $z31500 = Material::factory()->create(['slug' => 'z-31500', 'name' => 'Z 31500', 'type' => 'automotrice', 'wikidata_id' => 'Q3', 'wikipedia_fr' => 'Z 31500', 'max_speed_kmh' => 160]);
+        $z99900 = Material::factory()->create(['slug' => 'z-99900', 'name' => 'Z 99900', 'type' => 'automotrice', 'wikidata_id' => 'Q4', 'wikipedia_fr' => 'Z 99900', 'max_speed_kmh' => 160]);
+
+        $links = $this->linker()->collect();
+
+        $this->assertArrayHasKey("{$strasbourg->id}:{$z31500->id}", $links, 'phrase de desserte au présent : le lien est gardé');
+        $evidence = $links["{$strasbourg->id}:{$z31500->id}"]['evidence'][0];
+        $this->assertSame('Dessertes réalisées ou prévues > Normandie', $evidence['section']);
+        $this->assertSame('Ces rames assurent la desserte de la ligne de Paris à Strasbourg.', $evidence['quote']);
+        $this->assertArrayNotHasKey("{$this->luneville->id}:{$z31500->id}", $links, 'futur (« circuleront », 2031) : écarté');
+        $this->assertArrayNotHasKey("{$epinal->id}:{$z31500->id}", $links, 'ligne citée pour ses quais, pas une desserte');
+        $this->assertArrayNotHasKey("{$this->lgvEst->id}:{$z31500->id}", $links, 'ligne citée en passant, sans service');
+        $this->assertArrayNotHasKey("{$lyon->id}:{$z31500->id}", $links, 'rames commandées : doute, pas de lien');
+        $this->assertSame(1, LineMaterial::count() + count(array_filter(array_keys($links), fn (string $k): bool => str_ends_with($k, ":{$z31500->id}"))), 'seul Paris - Strasbourg pour la Z 31500');
+        $this->assertArrayNotHasKey("{$strasbourg->id}:{$z99900->id}", $links, 'section « Dessertes prévues et commandes » : fermée');
+    }
+
+    public function test_the_planned_sections_can_be_turned_off(): void
+    {
+        $strasbourg = Line::factory()->create(['slug' => 'rfn-70000', 'name' => 'Ligne de Paris à Strasbourg', 'wikipedia_title' => 'Ligne de Paris à Strasbourg']);
+        $z31500 = Material::factory()->create(['slug' => 'z-31500', 'name' => 'Z 31500', 'type' => 'automotrice', 'wikidata_id' => 'Q3', 'wikipedia_fr' => 'Z 31500', 'max_speed_kmh' => 160]);
+
+        $this->assertArrayNotHasKey("{$strasbourg->id}:{$z31500->id}", $this->linker(planned: false)->collect());
     }
 
     public function test_diff_lists_what_writing_would_change_without_writing(): void

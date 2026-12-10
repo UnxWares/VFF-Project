@@ -2,11 +2,16 @@
 
 namespace Tests\Feature;
 
+use App\Enums\TileFields;
 use App\Models\Era;
 use App\Models\Line;
 use App\Models\Station;
+use App\Services\MapDataCache;
+use App\Services\NetworkChronology;
+use App\Services\NetworkFigures;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\PendingCommand;
 use Tests\TestCase;
@@ -68,7 +73,11 @@ class RefreshCurrentEraTest extends TestCase
         $untouched = $this->segmentIds($closesLater);
 
         $this->travelTo('2026-10-20 04:30:00');
+        Cache::forever(NetworkFigures::CACHE_KEY, ['computed_at' => 'avant']);
+        Cache::forever(NetworkChronology::CACHE_KEY.':meta', ['computed_at' => 'avant', 'first_year' => 1827, 'last_year' => 2026, 'counts' => []]);
         $this->refresh()->expectsOutputToContain('1 ligne(s), 0 gare(s)')->assertSuccessful();
+        $this->assertNotSame('avant', Cache::get(NetworkFigures::CACHE_KEY)['computed_at'], 'chiffres du réseau recalculés');
+        $this->assertNotSame('avant', Cache::get(NetworkChronology::CACHE_KEY.':meta')['computed_at'], 'chronologie recalculée');
 
         $this->assertSame(['abandoned/unknown'], array_keys($this->km($closesTomorrow, 2030)), 'fermée ce jour : fermée');
         $this->assertSame(['in_service/mixed'], array_keys($this->km($closesTomorrow, 2020)), 'ères passées inchangées');
@@ -76,6 +85,25 @@ class RefreshCurrentEraTest extends TestCase
         $this->assertSame(['in_service/mixed'], array_keys($this->km($closesLater, 2030)));
         $this->assertSame('2026-10-20', $this->readState()['as_of']);
         $this->assertSame([$closesTomorrow->id], $this->readState()['lines']);
+    }
+
+    public function test_the_map_tiles_of_the_current_era_are_computed_after_a_refresh(): void
+    {
+        $this->travelTo('2026-10-19 04:30:00');
+        $line = $this->line('Ligne de Alpha à Bravo');
+        $this->event($line, 'opening', '1900-01-01');
+        $this->event($line, 'closure', '2026-10-20');
+        $this->build();
+        $this->refresh()->assertSuccessful();
+
+        $this->travelTo('2026-10-20 04:30:00');
+        $this->refresh()->expectsOutputToContain('1 ligne(s), 0 gare(s)')->assertSuccessful();
+
+        // Vue d'ensemble de /maps (tuile 0/0/0) gardée sous la nouvelle version de l'ère courante, pas celles des autres ères.
+        $cache = app(MapDataCache::class);
+        $key = fn (int $year): string => "lines:{$year}:0:0:0".TileFields::Map->cacheSuffix();
+        $this->assertTrue($cache->hasTile($key(2030), $cache->eraVersion(2030)));
+        $this->assertFalse($cache->hasTile($key(2020), $cache->eraVersion(2020)));
     }
 
     public function test_nothing_to_do_exits_without_rebuilding(): void

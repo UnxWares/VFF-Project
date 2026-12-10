@@ -27,7 +27,9 @@ use Illuminate\Support\Facades\DB;
  *      défaut sur la voie la plus proche à moins de `attach_fallback_m` : un
  *      nœud par gare, les projections deviennent des coupures des portions ;
  *      les gares FERMÉES à l'ère sont projetées aussi, comme simples nœuds de
- *      passage (comptées dans skipped_count) ;
+ *      passage (comptées dans skipped_count) ; une gare seulement touristique
+ *      à l'ère et sans aucune ligne de VFF (train de parc ou d'attraction, hors
+ *      du réseau ferré) n'est pas projetée ;
  *    - arêtes = morceaux de portions entre deux coupures consécutives ;
  *    - arêtes de longueur nulle (coupures confondues) : leurs nœuds sont
  *      fusionnés, l'arête disparaît (mergeZeroLengthPieces) ;
@@ -56,6 +58,14 @@ final class EraGraphBuilder
     ];
 
     private const OPEN_STATUSES = "('active', 'tourist', 'no_commercial')";
+
+    /**
+     * Tracé d'une arête de gare à gare : ses morceaux (alias p, rang u.ord) fusionnés. Un morceau sans longueur (ses deux
+     * bouts recollés au même point sur deux gares confondues, Paris-Nord et Paris-Nord-Surface) n'y entre pas ; sans
+     * aucun morceau dessiné, l'arête n'a pas de tracé (NULL), comme quand ses morceaux n'en ont pas. Sans ce filtre, la
+     * fusion rendait une collection vide, refusée par la colonne : toute l'ère échouait (2030, copie de vff, 10/12/2026).
+     */
+    public const STATION_EDGE_GEOM_SQL = 'ST_Multi(ST_LineMerge(ST_Collect(p.geom ORDER BY u.ord) FILTER (WHERE ST_Length(p.geom) > 0)))';
 
     /** @var array<string, float> */
     private array $params;
@@ -230,6 +240,17 @@ final class EraGraphBuilder
                 SELECT DISTINCT station_id, line_id FROM station_lines
                 WHERE (first_year IS NULL OR first_year <= ?) AND (last_year IS NULL OR last_year > ?)
                 SQL, [$year, $year]);
+        }
+        if ($stationsSource === 'station_eras') {
+            // Train d'attraction ou touristique sans ligne de VFF (petit train de parc, « Disneyland Railroad ») : sa voie
+            // n'est pas sur le réseau ferré, la gare n'est pas un nœud (projetée sur la voie la plus proche, elle mettait
+            // « Petit Train de la Tête d'Or » sur Collonges-Fontaines - Lyon-Guillotière, au milieu de Lille - Marseille).
+            DB::statement(<<<'SQL'
+                DELETE FROM g_st st USING station_eras se
+                WHERE se.era_id = ? AND se.station_id = st.station_id AND se.status = 'tourist'
+                  AND NOT EXISTS (SELECT 1 FROM g_stline sl WHERE sl.station_id = st.station_id)
+                  AND NOT EXISTS (SELECT 1 FROM station_lines sl WHERE sl.station_id = st.station_id)
+                SQL, [$eraId]);
         }
         DB::unprepared('CREATE INDEX ON g_st USING gist (p); CREATE INDEX ON g_st (station_id); CREATE INDEX ON g_stline (station_id, line_id); ANALYZE g_st; ANALYZE g_stline');
 
@@ -420,13 +441,14 @@ final class EraGraphBuilder
                 FROM g_piece
                 SQL, [$eraId]);
 
-            $stationEdges = DB::affectingStatement(<<<'SQL'
+            $geom = self::STATION_EDGE_GEOM_SQL;
+            $stationEdges = DB::affectingStatement(<<<SQL
                 INSERT INTO station_edges (era_id, from_station_id, to_station_id, line_id, length_m, skipped_count,
                                            non_passenger_m, heritage_m, gap_joins, line_ids, line_lengths, gauges, geom,
                                            created_at, updated_at)
                 SELECT ?, e.from_id, e.to_id, e.line_id, e.length_m, e.skipped, e.non_passenger_m, e.heritage_m, e.gaps,
                        e.line_ids, e.line_lengths, e.gauges,
-                       (SELECT ST_Multi(ST_LineMerge(ST_Collect(p.geom ORDER BY u.ord)))
+                       (SELECT {$geom}
                         FROM unnest(e.piece_ids) WITH ORDINALITY AS u(pid, ord)
                         JOIN g_piece p ON p.id = u.pid),
                        now(), now()

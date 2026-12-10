@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Services\JunctionRepair;
+use App\Services\LineReferenceExclusions;
 use App\Services\SingleAxis;
 use App\Services\SourceAgreement;
 use App\Services\TraceConflation;
@@ -21,6 +22,22 @@ use Illuminate\Support\Facades\Storage;
  *
  *      contrib (corrections validées)  →  bdtopo (IGN, 2,5 m)  →  osm (~2 m)
  *      →  archeoferroviaire (~1-3 m aux sommets, cordes)  →  ohm  →  sncf (généralisé)
+ *
+ * 1 bis. Trous comblés par une voie rattachée en second (bridgeSecondaryHoles, --no-secondary-bridge l'éteint) :
+ *    une trace archeo ou OHM rattachée à la ligne en second (source_trace_lines, rôle « secondary », sa ligne
+ *    principale étant une autre ligne VFF, souvent créée depuis archeo pour une section : Dreux - Acquigny pour
+ *    Saint-Georges-Motel - Grand-Quevilly) ne servait jamais au tracé de la ligne, qui gardait un trou de
+ *    plusieurs dizaines de kilomètres. Seul le morceau qui COMBLE un trou est pris : hors de la géométrie déjà
+ *    retenue, au moins BRIDGE_MIN_M, ses deux bouts à moins de BRIDGE_END_M du tracé, dont l'un d'une extrémité
+ *    libre (jamais un autre itinéraire entre deux points d'un tracé continu, jamais le prolongement vers l'autre
+ *    ligne, jamais la trace d'une ligne d'un autre réseau ou d'un autre écartement, un tramway par exemple), repris
+ *    du dessin de la ligne qui porte la trace en principal (voie partagée à 0 m) ou, sans ce dessin, recalé comme sa
+ *    source et privé de ses doublons parallèles. Mesure du 23/11/2026 : rapport trous-trace.md.
+ *    Les morceaux hors du tracé qui se touchent sont jugés ensemble (une trace qui se recoupe, raccordement en
+ *    triangle dessiné en aller et retour, est coupée en plusieurs morceaux à son nœud) ; un groupe qui relie deux
+ *    morceaux distincts du tracé (connexes à BRIDGE_END_M près) comble le trou même loin de leurs extrémités libres.
+ *    Une voie partagée sans trace rattachée en second est désignée à la main (kind « shared » de
+ *    database/data/line_reference_exclusions.php). Mesure : rapport trous-trace-2.md.
  *
  * 2. Recalage (App\Services\TraceConflation) : un morceau archeo, OHM ou SNCF
  *    est remplacé, portion par portion, par la géométrie précise qui suit le
@@ -75,6 +92,19 @@ use Illuminate\Support\Facades\Storage;
  *    abandonnées non rattachées (OSM, BD TOPO « Sans objet ») quand le chemin
  *    passe les contrôles (gares, PK, autres lignes) ; un chemin qui s'arrête à
  *    moins d'1 km de l'autre bout laisse ce dernier trou visible.
+ *    Règle 10 (allumée par défaut, --no-extend-to-stations l'éteint) : un
+ *    bout arrêté à plus de 30 m de sa gare terminus est prolongé jusqu'à elle
+ *    le long de la trace source qui l'atteint (au plus 2 km ; voies précises,
+ *    sinon trace archeo ou OHM, jamais une forme SNCF Réseau), arrêté au
+ *    contact d'une autre ligne déjà dessinée, jamais en travers d'une voie.
+ *    Règle 11 (allumée par défaut, --no-join-lateral l'éteint) : un bout
+ *    arrêté à côté de la voie traversante d'une autre ligne (0,5 à 30 m,
+ *    presque parallèle), dans une gare desservie par les deux, est raccordé
+ *    à son dessin par les voies précises réelles (au plus 400 m, en
+ *    convergeant), sinon par une courbe estimée « raccord-lisse » qui ne
+ *    croise aucune voie ; jamais entre écartements différents, entre lignes
+ *    jamais en service à la même ère, ni entre une voie en tunnel et une
+ *    voie au sol.
  *
  * 4. Croisement des sources (App\Services\SourceAgreement) : chaque morceau
  *    est redécoupé par indice de confiance (high / medium / low) avec le
@@ -86,8 +116,20 @@ use Illuminate\Support\Facades\Storage;
  *    retirés quelle que soit leur longueur (chevauchements bout à bout de
  *    deux tracés, raccords en double), extrémités recollées au bit près
  *    (raccords en T : sommet inséré), raccords de moins de 6 m fusionnés avec
- *    la portion qu'ils prolongent. Sans lui, le moteur décennal produit des
- *    tronçons en double et des tronçons de longueur nulle.
+ *    la portion qu'ils prolongent, bulle courte (moins de 100 m, deux chemins
+ *    à moins de 5 m entre les deux mêmes nœuds) dont un côté longe le dessin
+ *    d'une autre ligne : ce côté retiré, sans contact à 0 m perdu
+ *    (Lyon-Perrache, 830000 sur la voie convergente de 750000), sauf pour une
+ *    autre ligne qui y arrive en le longeant : sa jonction est à refaire, et
+ *    la commande indique les lignes à reconstruire ensuite. Sans lui, le
+ *    moteur décennal produit des tronçons en double et des tronçons de
+ *    longueur nulle.
+ *
+ * 5 bis. Retraits à la main (App\Services\LineReferenceExclusions, database/data/line_reference_exclusions.php) :
+ *    une voie source listée pour une ligne n'entre pas dans son tracé (ni tracé rattaché, ni voie proposée par le
+ *    recalage et la continuité, ni reprise par le dessin d'une autre ligne qui la parcourt, règle 2 bis de
+ *    JunctionRepair) ; un fragment listé (ligne, point, longueur maximale) est retiré après le nettoyage.
+ *    Relus à chaque reconstruction : un recalcul ne fait pas revenir ce qui a été retiré.
  *
  * 6. Arrondi des sommets (App\Support\TrackRounding) : chaque sommet où le
  *    tracé tourne de 6 à 35° devient un arc de cercle tangent aux deux segments
@@ -104,6 +146,7 @@ use Illuminate\Support\Facades\Storage;
  *   php artisan vff:build-line-references --report-only     # mesures + rapports CSV
  *   php artisan vff:build-line-references --no-conflate     # ancien comportement
  *   php artisan vff:build-line-references --no-single-axis  # sans l'étape « un seul axe »
+ *   php artisan vff:build-line-references --line=4500 --no-extend-to-stations  # sans la règle 10 (bouts non prolongés jusqu'à leur gare)
  */
 class BuildLineReferences extends Command
 {
@@ -113,7 +156,10 @@ class BuildLineReferences extends Command
         {--no-agreement : sans croisement des sources (ni confiance ni divergences)}
         {--no-single-axis : garder les portions dédoublées d\'une même ligne (pas d\'étape « un seul axe »)}
         {--no-junction-repair : sans l\'étape de continuité sur les voies réelles (sauts, trous, jonctions)}
+        {--no-secondary-bridge : ne pas combler les trous par les traces rattachées à la ligne en second (source_trace_lines)}
         {--no-rounding : sans l\'arrondi des sommets (tracés gardés en segments droits)}
+        {--no-extend-to-stations : ne pas prolonger jusqu\'à leur gare terminus les bouts arrêtés avant elle (règle 10, allumée par défaut)}
+        {--no-join-lateral : ne pas raccorder les bouts arrêtés à côté de la voie traversante d\'une autre ligne (règle 11, allumée par défaut)}
         {--report-only : mesurer la précision du tracé actuel et réécrire les rapports, sans rien reconstruire}
         {--shard= : i/n - ne traiter qu\'une ligne sur n (processus parallèles ; rapports avec --report-only ensuite)}';
 
@@ -134,6 +180,21 @@ class BuildLineReferences extends Command
         ['sncf', 250, 'TRUE', true],
     ];
 
+    /** Trou comblé par une trace rattachée en second : longueur minimale du morceau (m). */
+    private const BRIDGE_MIN_M = 1000;
+
+    /** Trou comblé par une trace rattachée en second : distance maximale des bouts au tracé, et de l'un à une extrémité libre (m). */
+    private const BRIDGE_END_M = 150;
+
+    /** Bout d'un comblement arrêté sur la voie d'une autre ligne : longueur maximale du dessin de cette ligne repris jusqu'au tracé (m). */
+    private const CARRIER_MAX_M = 5000;
+
+    /** Bout d'un comblement arrêté sur la voie d'une autre ligne : distance maximale du bout à son dessin (m). */
+    private const CARRIER_TOUCH_M = 30;
+
+    /** Trous comblés par une trace rattachée en second : nombre, longueur (m). */
+    private array $bridgeStats = [];
+
     /** Morceaux résiduels plus courts que ça = artefacts de bord de tampon. */
     private const MIN_PART_M = 60;
 
@@ -146,7 +207,8 @@ class BuildLineReferences extends Command
     /** Raccord maximal entre une extrémité découpée et la géométrie déjà retenue (m). */
     private const MAX_STITCH_M = 60;
 
-    private const PRECISE = ['contrib', 'bdtopo', 'osm', 'ign-historique'];
+    /** Ordre des géométries précises (un morceau fusionné après la BD TOPO et OSM, comme dans TraceConflation). */
+    private const PRECISE = ['contrib', 'bdtopo', 'osm', 'fusion', 'ign-historique'];
 
     /** Libellés des actions de line_reference_duplicates (rapport trace-doublons*.csv). */
     private const DUPLICATE_ACTIONS = [
@@ -164,8 +226,20 @@ class BuildLineReferences extends Command
     /** Nettoyage final : bouts superposés retirés, raccords en double, extrémités recollées, raccords fusionnés. */
     private array $tidyStats = [];
 
+    /**
+     * Nettoyage final : lignes dont une extrémité posée sur un côté de bulle retiré est à raccorder de nouveau.
+     *
+     * @var array<int, true>
+     */
+    private array $rejoinLines = [];
+
     /** Continuité sur les voies réelles (JunctionRepair) : sauts, trous, changements de voie, prolongements, dépassements. */
     private array $repairStats = [];
+
+    /** Retraits à la main : voies exclues, fragments retirés (nombre, m), entrées sans fragment trouvé. */
+    private array $exclusionStats = [];
+
+    private LineReferenceExclusions $exclusions;
 
     /** Arrondi des sommets : sommets arrondis, points ajoutés. */
     private array $roundingStats = [];
@@ -185,6 +259,10 @@ class BuildLineReferences extends Command
     public function handle(): int
     {
         ini_set('memory_limit', '2G');
+        $this->exclusions = app(LineReferenceExclusions::class);
+        foreach ($this->exclusions->errors() as $error) {
+            $this->warn('  retraits à la main : '.$error.' (non appliqué)');
+        }
         $lineIds = $this->targetLines();
         $partial = (bool) $this->option('line') || (bool) $this->option('shard');
         $this->info(count($lineIds).' lignes à traiter');
@@ -192,6 +270,8 @@ class BuildLineReferences extends Command
             return self::SUCCESS;
         }
 
+        $this->junctionRepair->extendToStations = ! $this->option('no-extend-to-stations');
+        $this->junctionRepair->joinLateral = ! $this->option('no-join-lateral');
         $t = microtime(true);
         $n = $this->conflation->preparePool($partial ? $this->envelope($lineIds) : null);
         $this->line(sprintf('  pool de géométries : %d traces (%.1f s)', $n, microtime(true) - $t));
@@ -251,29 +331,55 @@ class BuildLineReferences extends Command
         if ($j = $this->repairStats) {
             $this->line(sprintf('  continuité (avant un seul axe) : %d trous comblés tout droit par la voie précise (%s km)',
                 $j['straight_hole_filled'] ?? 0, $this->km($j['straight_hole_filled_m'] ?? 0)));
+            $this->line(sprintf('  relais des morceaux fusionnés : %d bouts recollés au bout de la voie qui les prolonge (%s m d\'écart en tout)',
+                $j['fused_relay'] ?? 0, number_format($j['fused_relay_m'] ?? 0, 1, ',', ' ')));
             $this->line(sprintf('  continuité : %d sauts entre voies parallèles retirés (%d remis faute de voie réelle), %d trous comblés (%s km), %d changements de voie sur aiguillage réel (%s km), %s km de bouts et %s km de restes parallèles retirés, %d embranchements prolongés jusqu\'à la jonction (%s km), %s km de dépassements coupés',
                 $j['jog_removed'] ?? 0, $j['jog_restored'] ?? 0, $j['hole_filled'] ?? 0, $this->km($j['hole_filled_m'] ?? 0), $j['rerouted'] ?? 0, $this->km($j['rerouted_m'] ?? 0),
                 $this->km($j['stub_trimmed_m'] ?? 0), $this->km($j['remnant_removed_m'] ?? 0), $j['extended'] ?? 0, $this->km($j['extended_m'] ?? 0), $this->km($j['overshoot_trimmed_m'] ?? 0)));
-            $this->line(sprintf('  arrivées de tracés imprécis : %d refaites par la voie réelle (%s km), %d par une courbe lissée estimée « raccord-lisse » (%s km) ; %d bouts raccordés à la voie d\'une autre ligne (%s km), %d trous comblés par une courbe faute de chemin sur les voies précises (%s km), courbes estimées',
+            $this->line(sprintf('  arrivées de tracés imprécis : %d refaites par la voie réelle (%s km), %d par une courbe lissée estimée « raccord-lisse » (%s km), %d arrivées en T lissées (%s km) ; %d bouts raccordés à la voie d\'une autre ligne (%s km), %d trous comblés par une courbe faute de chemin sur les voies précises (%s km), courbes estimées',
                 $j['leg_rerouted'] ?? 0, $this->km($j['leg_rerouted_m'] ?? 0), $j['leg_smoothed'] ?? 0, $this->km($j['leg_smoothed_m'] ?? 0),
-                $j['end_joined'] ?? 0, $this->km($j['end_joined_m'] ?? 0), $j['hole_smoothed'] ?? 0, $this->km($j['hole_smoothed_m'] ?? 0)));
+                $j['tee_smoothed'] ?? 0, $this->km($j['tee_smoothed_m'] ?? 0), $j['end_joined'] ?? 0, $this->km($j['end_joined_m'] ?? 0), $j['hole_smoothed'] ?? 0, $this->km($j['hole_smoothed_m'] ?? 0)));
             $this->line(sprintf('  bouts posés sur la voie d\'une autre ligne dessinée à côté : %d raccordés à son dessin par une courbe estimée (%s km)',
                 $j['drawing_joined'] ?? 0, $this->km($j['drawing_joined_m'] ?? 0)));
-            $this->line(sprintf('  escaliers et allers-retours : %d sauts remis lissés en changement de voie (%s km, courbes estimées), %d raccords coudés qui fermaient une boucle retirés (%s km), %d éperons en aller-retour retirés (%s km)',
+            $this->line(sprintf('  trous sur le dessin d\'une autre ligne : %d comblés par ce dessin, au bit près (%s km)',
+                $j['hole_on_drawing'] ?? 0, $this->km($j['hole_on_drawing_m'] ?? 0)));
+            if (! $this->option('no-join-lateral')) {
+                $this->line(sprintf('  bouts arrêtés à côté de la voie traversante d\'une autre ligne : %d raccordés par les voies précises (%s km), %d par une courbe estimée (%s km)',
+                    $j['lateral_routed'] ?? 0, $this->km($j['lateral_routed_m'] ?? 0), $j['lateral_smoothed'] ?? 0, $this->km($j['lateral_smoothed_m'] ?? 0)));
+            }
+            $this->line(sprintf('  escaliers et allers-retours : %d sauts remis lissés en changement de voie (%s km, courbes estimées), %d raccords coudés qui fermaient une boucle retirés (%s km), %d éperons en aller-retour retirés (%s km), %d raccords pendants retirés (%s km)',
                 $j['jog_smoothed'] ?? 0, $this->km($j['jog_smoothed_m'] ?? 0), $j['loop_jog_removed'] ?? 0, $this->km($j['loop_jog_removed_m'] ?? 0),
-                $j['spur_removed'] ?? 0, $this->km($j['spur_removed_m'] ?? 0)));
+                $j['spur_removed'] ?? 0, $this->km($j['spur_removed_m'] ?? 0), $j['dangling_connector_removed'] ?? 0, $this->km($j['dangling_connector_removed_m'] ?? 0)));
             $this->line(sprintf('  longs trous : %d suivis sur une voie abandonnée (%s km), dont %d incomplets (%s km laissés visibles) ; %d refusés',
                 $j['long_gap_filled'] ?? 0, $this->km($j['long_gap_filled_m'] ?? 0), $j['long_gap_partial'] ?? 0, $this->km($j['long_gap_left_m'] ?? 0),
                 $j['long_gap_refused'] ?? 0));
+            if (! $this->option('no-extend-to-stations')) {
+                $this->line(sprintf('  bouts arrêtés avant leur gare terminus : %d prolongés le long de la trace source (%s km), dont %d sur la trace grossière faute de voie précise',
+                    $j['terminus_extended'] ?? 0, $this->km($j['terminus_extended_m'] ?? 0), $j['terminus_rough'] ?? 0));
+            }
+        }
+        if ($b = $this->bridgeStats) {
+            $this->line(sprintf('  trous comblés par une trace rattachée en second : %d morceaux (%s km avant recalage), %d morceaux repris du dessin de la ligne qui porte la section, %d bouts prolongés sur la voie d\'une autre ligne (%s km)',
+                $b['bridged'] ?? 0, $this->km($b['bridged_m'] ?? 0), $b['shared'] ?? 0, $b['carrier'] ?? 0, $this->km($b['carrier_m'] ?? 0)));
         }
         if ($r = $this->roundingStats) {
             $this->line(sprintf('  arrondi des sommets : %d sommets arrondis en arc de cercle (%d points ajoutés)',
                 $r['rounded'] ?? 0, $r['added_points'] ?? 0));
         }
         if ($n = $this->tidyStats) {
-            $this->line(sprintf('  nettoyage : %s km de bouts de tracé superposés retirés, %s km de raccords en double (dont %s km de portions courtes presque confondues, à moins de 5 m), %s m de bouts croisés coupés, %s m de fragments isolés retirés, %d extrémités recollées, %d raccords courts fusionnés',
-                $this->km($n['superposed_m'] ?? 0), $this->km($n['connector_dup_m'] ?? 0), $this->km($n['near_m'] ?? 0), number_format($n['crossed_m'] ?? 0, 0, ',', ' '),
+            $this->line(sprintf('  nettoyage : %s km de bouts de tracé superposés retirés, %s km de raccords en double (dont %s km de portions courtes presque confondues, à moins de 5 m, et %s m de bulles le long d\'une autre ligne), %s m de bouts croisés coupés, %s m de fragments isolés retirés, %d extrémités recollées, %d raccords courts fusionnés',
+                $this->km($n['superposed_m'] ?? 0), $this->km($n['connector_dup_m'] ?? 0), $this->km($n['near_m'] ?? 0), number_format($n['bubble_m'] ?? 0, 0, ',', ' '), number_format($n['crossed_m'] ?? 0, 0, ',', ' '),
                 number_format($n['isolated_m'] ?? 0, 0, ',', ' '), $n['snapped'] ?? 0, $n['folded'] ?? 0));
+        }
+        if ($this->rejoinLines) {
+            $codes = DB::table('lines')->whereIn('id', array_keys($this->rejoinLines))->orderBy('id')->pluck('code', 'id');
+            $this->warn(sprintf('  bulles : %d extrémités d\'autres lignes posées sur un côté retiré, à raccorder de nouveau : reconstruire ensuite --line=%s (%s)',
+                $this->tidyStats['bubble_rejoin'] ?? 0, implode(',', $codes->keys()->all()), implode(', ', $codes->all())));
+        }
+        if ($x = $this->exclusionStats) {
+            $this->line(sprintf('  retraits à la main : %d voies sources écartées, %d fragments retirés (%s m)%s',
+                $x['traces'] ?? 0, $x['removed'] ?? 0, number_format($x['removed_m'] ?? 0, 0, ',', ' '),
+                ($x['missing'] ?? []) ? ' ; sans fragment trouvé : retraits n° '.implode(', ', $x['missing']) : ''));
         }
 
         $t = microtime(true);
@@ -400,22 +506,59 @@ class BuildLineReferences extends Command
         DB::delete('DELETE FROM line_reference_divergences WHERE line_id = ?', [$lineId]);
         DB::delete('DELETE FROM line_reference_duplicates WHERE line_id = ?', [$lineId]);
 
+        // Voies écartées à la main pour cette ligne (LineReferenceExclusions) : hors des tracés rattachés et du recalage.
+        // Une voie écartée en entier sort aussi du pool pour toute la ligne (la continuité ne la reprend pas) ; une
+        // voie coupée autour d'un point y revient avant la continuité, qui peut refaire le passage le long de la
+        // voie réelle (courbe estimée). Tout est remis pour la ligne suivante (l'annulation de la transaction aussi).
+        $cuts = $this->exclusions->tracesFor($lineId);
+        $whole = array_column(array_filter($cuts, fn ($c) => $c['radius_m'] === null), 'id');
+        $partial = array_values(array_filter($cuts, fn ($c) => $c['radius_m'] !== null));
+        $cutArgs = [
+            'ci' => $this->pgIds(array_column($partial, 'id')),
+            'cx' => '{'.implode(',', array_map(fn ($c) => sprintf('%.7F', $c['lon']), $partial)).'}',
+            'cy' => '{'.implode(',', array_map(fn ($c) => sprintf('%.7F', $c['lat']), $partial)).'}',
+            'cr' => '{'.implode(',', array_map(fn ($c) => sprintf('%.2F', $c['radius_m']), $partial)).'}',
+        ];
+        // Zone retirée d'une voie (Lambert-93), NULL si la voie n'est pas coupée.
+        $zone = static fn (string $id): string => "(SELECT ST_Union(ST_Buffer(ST_Transform(ST_SetSRID(ST_MakePoint(c.x, c.y), 4326), 2154), c.r, 16))
+            FROM unnest(CAST(:ci AS bigint[]), CAST(:cx AS float8[]), CAST(:cy AS float8[]), CAST(:cr AS float8[])) c(i, x, y, r) WHERE c.i = {$id})";
+        $zoneHeld = $zone('h.id');
+        $zoneTrace = $zone('source_traces.id');
+        $held = $cuts && DB::selectOne("SELECT to_regclass('pg_temp.cf_pool') IS NOT NULL AS ok")->ok === true;
+        if ($held) {
+            $ids = $this->pgIds(array_column($cuts, 'id'));
+            DB::statement('CREATE TEMP TABLE IF NOT EXISTS lr_held (LIKE cf_pool)');
+            DB::insert('INSERT INTO lr_held SELECT * FROM cf_pool WHERE id = ANY(CAST(? AS bigint[]))', [$ids]);
+            DB::delete('DELETE FROM cf_pool WHERE id = ANY(CAST(? AS bigint[]))', [$ids]);
+            DB::insert(<<<SQL
+                INSERT INTO cf_pool (id, family, cls, prio, cand, line_id, len, g)
+                SELECT h.id, h.family, h.cls, h.prio, h.cand, h.line_id, ST_Length(d.geom), d.geom
+                FROM lr_held h, LATERAL (SELECT {$zoneHeld} AS z) z, LATERAL ST_Dump(ST_CollectionExtract(ST_Difference(h.g, z.z), 2)) d
+                WHERE z.z IS NOT NULL AND ST_Length(d.geom) > 0.5
+                SQL, $cutArgs);
+        }
+        $this->exclusionStats['traces'] = ($this->exclusionStats['traces'] ?? 0) + count($cuts);
+
         // Géométrie déjà retenue (EWKB hex, Lambert-93), enrichie source après source.
         $acc = null;
         $this->junctionRecords = [];
         foreach (self::SOURCES as [$source, $tolerance, $filter, $coarse]) {
             $g = DB::selectOne(<<<SQL
-                SELECT encode(ST_AsEWKB(ST_UnaryUnion(ST_Collect(ST_Transform(geom, 2154)))), 'hex') AS ewkb,
-                       jsonb_agg(id ORDER BY id)::text AS ids
-                FROM source_traces
-                WHERE line_id = :line AND source = :source AND {$filter}
+                SELECT encode(ST_AsEWKB(ST_UnaryUnion(ST_Collect(g))), 'hex') AS ewkb, jsonb_agg(id ORDER BY id)::text AS ids
+                FROM (
+                    SELECT id, CASE WHEN z.z IS NULL THEN ST_Transform(geom, 2154) ELSE ST_CollectionExtract(ST_Difference(ST_Transform(geom, 2154), z.z), 2) END AS g
+                    FROM source_traces, LATERAL (SELECT {$zoneTrace} AS z) z
+                    WHERE line_id = :line AND source = :source AND {$filter}
+                      AND id <> ALL(CAST(:excluded AS bigint[]))
                   -- Une correction validée (contrib) remplace les tracés qu'elle désigne.
                   AND id NOT IN (
                       SELECT (jsonb_array_elements_text(properties->'supersedes'))::bigint
                       FROM source_traces WHERE source = 'contrib' AND properties->'supersedes' IS NOT NULL -- (pas l'opérateur « ? » : PDO le prend pour un paramètre)
                   )
+                ) t
+                WHERE NOT ST_IsEmpty(g)
                 HAVING COUNT(*) > 0
-                SQL, ['line' => $lineId, 'source' => $source]);
+                SQL, ['line' => $lineId, 'source' => $source, 'excluded' => $this->pgIds($whole)] + $cutArgs);
             if (! $g || ! $g->ewkb) {
                 continue;
             }
@@ -453,20 +596,16 @@ class BuildLineReferences extends Command
                 }
             }
 
-            foreach ($added as [$matched, $matchedIds, $ewkb]) {
-                DB::insert(<<<'SQL'
-                    INSERT INTO line_reference_parts (line_id, source, source_trace_ids, matched_source, matched_trace_ids, length_m, geom, created_at, updated_at)
-                    SELECT ?, ?, CAST(? AS jsonb), ?, CAST(? AS jsonb), ROUND(ST_Length(g))::int, ST_Multi(ST_Transform(g, 4326)), NOW(), NOW()
-                    FROM (SELECT ST_GeomFromEWKB(decode(?, 'hex')) AS g) t
-                    WHERE ST_Length(g) > 0
-                    SQL, [$lineId, $source, $g->ids, $matched, $matched && $matched !== 'connector' ? json_encode($matchedIds) : null, $ewkb]);
-            }
+            $this->insertParts($lineId, $source, $g->ids, $added);
+            $acc = $this->accumulate($acc, $added);
+        }
 
-            $acc = DB::selectOne(<<<'SQL'
-                SELECT encode(ST_AsEWKB(ST_Union(ARRAY(
-                    SELECT ST_GeomFromEWKB(decode(x, 'hex')) FROM unnest(CAST(:geoms AS text[])) x
-                ))), 'hex') AS ewkb
-                SQL, ['geoms' => '{'.implode(',', array_filter(array_merge([$acc], array_column($added, 2)))).'}'])->ewkb;
+        if ($acc !== null && ! $this->option('no-secondary-bridge') && ! $this->option('no-conflate')) {
+            $acc = $this->bridgeSecondaryHoles($lineId, $acc, $whole);
+        }
+
+        if ($held) {
+            $this->restorePool(array_column($partial, 'id'));
         }
 
         // Trous de la ligne comblés tout droit par la voie précise (avant « un seul axe » : voie continue).
@@ -491,7 +630,7 @@ class BuildLineReferences extends Command
         // Continuité sur les voies réelles : sauts entre voies parallèles, trous, jonctions manquées, dépassements.
         if (! $this->option('no-junction-repair') && ! $this->option('no-single-axis') && ! $this->option('no-conflate')) {
             $t = microtime(true);
-            foreach ($this->junctionRepair->repair($lineId) as $k => $v) {
+            foreach ($this->junctionRepair->repair($lineId, $cuts) as $k => $v) {
                 $this->repairStats[$k] = ($this->repairStats[$k] ?? 0) + $v;
             }
             $this->timings['continuité'] = ($this->timings['continuité'] ?? 0) + microtime(true) - $t;
@@ -510,7 +649,17 @@ class BuildLineReferences extends Command
             foreach ($this->singleAxis->tidy($lineId) as $k => $v) {
                 $this->tidyStats[$k] = ($this->tidyStats[$k] ?? 0) + $v;
             }
+            $this->rejoinLines += array_fill_keys($this->singleAxis->rejoinLines, true);
             $this->timings['nettoyage'] = ($this->timings['nettoyage'] ?? 0) + microtime(true) - $t;
+        }
+
+        // Fragments retirés à la main (après le nettoyage, qui pourrait sinon les recoller), puis voies remises au pool.
+        $f = $this->exclusions->removeFragments($lineId);
+        $this->exclusionStats['removed'] = ($this->exclusionStats['removed'] ?? 0) + $f['removed'];
+        $this->exclusionStats['removed_m'] = ($this->exclusionStats['removed_m'] ?? 0) + $f['removed_m'];
+        $this->exclusionStats['missing'] = array_merge($this->exclusionStats['missing'] ?? [], $f['missing']);
+        if ($held) {
+            $this->restorePool($whole);
         }
 
         // Arrondi des sommets, une fois le tracé définitif (après le nettoyage qui recolle les extrémités).
@@ -528,6 +677,288 @@ class BuildLineReferences extends Command
                   FROM line_reference_parts WHERE line_id = ? GROUP BY source) s
             HAVING COUNT(*) > 0
             SQL, [$lineId, $lineId]);
+    }
+
+    /**
+     * Trous comblés par les traces archeo ou OHM rattachées à la ligne en second (étape 1 bis) : le morceau de la
+     * trace hors de la géométrie retenue dont les deux bouts la touchent (à BRIDGE_END_M près), l'un à une
+     * extrémité libre, d'au moins BRIDGE_MIN_M, recalé sur la voie précise comme les autres morceaux de sa source.
+     *
+     * @param  list<int>  $excluded  voies écartées à la main pour cette ligne
+     * @return string géométrie retenue (EWKB hex, Lambert-93), enrichie des morceaux ajoutés
+     */
+    private function bridgeSecondaryHoles(int $lineId, string $acc, array $excluded): string
+    {
+        // Sources grossières des tracés d'origine (la forme SNCF Réseau, généralisée, n'est jamais prise ici) : traces
+        // rattachées en second, et voies partagées désignées à la main (LineReferenceExclusions, kind « shared »),
+        // limitées au disque de l'entrée quand elle en donne un (une trace de Paris - Brest pour Versailles).
+        $shared = $this->exclusions->sharedFor($lineId);
+        $clip = [
+            'si' => $this->pgIds(array_column($shared, 'id')),
+            'sx' => '{'.implode(',', array_map(fn ($c) => sprintf('%.7F', $c['lon'] ?? 0), $shared)).'}',
+            'sy' => '{'.implode(',', array_map(fn ($c) => sprintf('%.7F', $c['lat'] ?? 0), $shared)).'}',
+            'sr' => '{'.implode(',', array_map(fn ($c) => $c['radius_m'] === null ? 'NULL' : sprintf('%.2F', $c['radius_m']), $shared)).'}',
+        ];
+        foreach (array_filter(self::SOURCES, fn (array $s): bool => in_array($s[0], ['archeoferroviaire', 'ohm'], true)) as [$source, $tolerance, $filter]) {
+            $g = DB::selectOne(<<<SQL
+                WITH sh AS (SELECT * FROM unnest(CAST(:si AS bigint[]), CAST(:sx AS float8[]), CAST(:sy AS float8[]), CAST(:sr AS float8[])) c(i, x, y, r))
+                SELECT encode(ST_AsEWKB(ST_UnaryUnion(ST_Collect(g))), 'hex') AS ewkb, jsonb_agg(id ORDER BY id)::text AS ids
+                FROM (
+                    SELECT st.id, CASE WHEN sh.r IS NULL THEN ST_Transform(st.geom, 2154)
+                        ELSE ST_CollectionExtract(ST_Intersection(ST_Transform(st.geom, 2154), ST_Buffer(ST_Transform(ST_SetSRID(ST_MakePoint(sh.x, sh.y), 4326), 2154), sh.r, 16)), 2) END AS g
+                    FROM source_traces st JOIN lines l ON l.id = :line LEFT JOIN lines o ON o.id = st.line_id
+                    LEFT JOIN sh ON sh.i = st.id
+                    WHERE (st.id IN (SELECT stl.source_trace_id FROM source_trace_lines stl WHERE stl.line_id = :line3 AND stl.role = 'secondary') OR sh.i IS NOT NULL)
+                      AND st.source = :source AND {$filter}
+                      AND st.line_id IS DISTINCT FROM :line2 AND st.id <> ALL(CAST(:excluded AS bigint[]))
+                      -- Même réseau et même écartement que la ligne qui porte la trace (jamais la voie d'un tramway).
+                      AND (o.id IS NULL OR (o.network IS NOT DISTINCT FROM l.network
+                           AND (o.gauge_mm_default IS NULL OR l.gauge_mm_default IS NULL OR o.gauge_mm_default = l.gauge_mm_default)))
+                ) t
+                WHERE NOT ST_IsEmpty(g)
+                HAVING COUNT(*) > 0
+                SQL, ['line' => $lineId, 'line2' => $lineId, 'line3' => $lineId, 'source' => $source, 'excluded' => $this->pgIds($excluded)] + $clip);
+            if (! $g?->ewkb) {
+                continue;
+            }
+            $bufTol = $this->buffer($acc, (float) $tolerance);
+            // Morceaux hors du tracé gardés dès MIN_PART_M : une trace qui se recoupe (raccordement en triangle dessiné
+            // en aller et retour, Ascq - Tourcoing à Ascq) est coupée en plusieurs morceaux au nœud, jugés ensemble.
+            if (! $resid = $this->cut($g->ewkb, $bufTol, self::MIN_PART_M)) {
+                continue;
+            }
+            // Groupes de morceaux qui se touchent (à 0,5 m), avec leurs bouts extérieurs (touchés par aucun autre morceau
+            // du groupe). Un groupe comble un trou si ses bouts rejoignent le tracé (bridges()) ; un bout arrêté sur la
+            // voie d'une autre ligne du même réseau est d'abord prolongé le long de son dessin (carrier()).
+            $groups = DB::select(<<<'SQL'
+                WITH r AS (SELECT d.geom AS g FROM ST_Dump(ST_GeomFromEWKB(decode(:r, 'hex'))) d WHERE ST_Length(d.geom) > 0),
+                c AS (SELECT g, ST_ClusterDBSCAN(g, 0.5, 1) OVER () AS k FROM r),
+                outer_ends AS (
+                    SELECT c.k, e.p FROM c, LATERAL (VALUES (ST_StartPoint(c.g)), (ST_EndPoint(c.g))) e(p)
+                    WHERE (SELECT COUNT(*) FROM c c2 WHERE c2.k = c.k AND ST_DWithin(c2.g, e.p, 0.5)) = 1
+                )
+                SELECT c.k, encode(ST_AsEWKB(ST_Collect(c.g)), 'hex') AS ewkb, SUM(ST_Length(c.g)) AS m,
+                       (SELECT json_agg(encode(ST_AsEWKB(o.p), 'hex')) FROM outer_ends o WHERE o.k = c.k)::text AS ends
+                FROM c GROUP BY c.k HAVING SUM(ST_Length(c.g)) >= :min
+                SQL, ['r' => $resid, 'min' => self::BRIDGE_MIN_M]);
+            $end = self::BRIDGE_END_M + $tolerance;
+            // Lignes qui portent ces traces en principal : jamais porteuses (leur dessin, c'est la trace elle-même, et le
+            // suivre ferait le prolongement vers l'autre ligne).
+            $owners = array_map('intval', array_column(DB::select(
+                'SELECT DISTINCT line_id FROM source_traces WHERE id IN (SELECT jsonb_array_elements_text(CAST(? AS jsonb))::bigint) AND line_id IS NOT NULL',
+                [$g->ids]), 'line_id'));
+            $taken = [];
+            foreach ($groups as $grp) {
+                $points = [];
+                $extra = [];
+                foreach ((array) json_decode((string) $grp->ends, true) as $p) {
+                    if (DB::selectOne("SELECT ST_DWithin(ST_GeomFromEWKB(decode(?, 'hex')), ST_GeomFromEWKB(decode(?, 'hex')), ?) AS ok", [$p, $acc, $end])->ok) {
+                        $points[] = $p;
+
+                        continue;
+                    }
+                    if (! $car = $this->carrier($lineId, (string) $p, $acc, $end, $owners)) {
+                        continue 2;
+                    }
+                    $extra[] = $car;
+                    $points[] = $car['end'];
+                }
+                if ($this->bridges($acc, $points, $end)) {
+                    $taken[] = [$grp, $extra];
+                }
+            }
+            // Chaque groupe pris séparément : un groupe sans dessin à reprendre n'empêche pas les autres.
+            foreach ($taken as [$grp, $carriers]) {
+                $bridge = $grp;
+                // Sections portées par une autre ligne au bout du groupe (carrier()) : son dessin, au bit près, gardé
+                // seulement si le groupe lui-même est pris.
+                $accC = $carriers ? $this->accumulate($acc, array_merge(...array_map(fn (array $c): array => array_column($c['rows'], 2), $carriers))) : $acc;
+                // La section est d'abord reprise du dessin de la ligne qui porte la trace en principal (voie partagée, même
+                // géométrie au bit près : masquée ensuite par vff:build-shared-track, sans doublon décalé) ; à défaut de ce
+                // dessin, la trace est recalée comme sa source.
+                $drawing = $this->sharedDrawing($lineId, $g->ids, $bridge->ewkb, (float) $bridge->m, $accC);
+                if ($drawing) {
+                    $added = array_column($drawing, 2);
+                } elseif (! $added = $this->conflate($lineId, $source, $g->ewkb, $bridge->ewkb, $accC, $bufTol)) {
+                    continue;
+                }
+                foreach ($carriers as $car) {
+                    foreach ($car['rows'] as [$partSource, $partIds, $piece]) {
+                        $this->insertParts($lineId, $partSource, $partIds, [$piece]);
+                    }
+                    $this->bridgeStats['carrier'] = ($this->bridgeStats['carrier'] ?? 0) + 1;
+                    $this->bridgeStats['carrier_m'] = ($this->bridgeStats['carrier_m'] ?? 0) + $car['m'];
+                }
+                if ($drawing) {
+                    foreach ($drawing as [$partSource, $partIds, $piece]) {
+                        $this->insertParts($lineId, $partSource, $partIds, [$piece]);
+                    }
+                    $this->bridgeStats['shared'] = ($this->bridgeStats['shared'] ?? 0) + count($drawing);
+                } else {
+                    $this->insertParts($lineId, $source, $g->ids, $added);
+                }
+                $acc = $accC;
+                // Raccord des bouts au tracé : tolérance de la source (30 ou 40 m, au-dessus de MATCH_TOL_M) + 5 m.
+                if ($stitch = $this->stitch(array_column($added, 2), $acc, min($tolerance + 5, self::MAX_STITCH_M))) {
+                    $added[] = ['connector', [], $stitch];
+                    $this->insertParts($lineId, $source, $g->ids, [['connector', [], $stitch]]);
+                }
+                $this->bridgeStats['bridged'] = ($this->bridgeStats['bridged'] ?? 0) + 1;
+                $this->bridgeStats['bridged_m'] = ($this->bridgeStats['bridged_m'] ?? 0) + (float) $bridge->m;
+                $acc = $this->accumulate($acc, $added);
+            }
+        }
+
+        return $acc;
+    }
+
+    /**
+     * Les points d'attache d'un groupe de morceaux comblent-ils un trou du tracé (EWKB hex, Lambert-93) ? Au moins deux,
+     * tous à moins de $end du tracé, deux d'entre eux à plus de 2 x $end l'un de l'autre, et l'un près d'une extrémité
+     * libre du tracé ou deux sur des morceaux distincts du tracé (connexes à BRIDGE_END_M près : les petits trous sont
+     * comblés plus loin). La trace d'Ascq - Tourcoing rejoint Somain - Halluin 1,3 km après le bout d'Ascq et 310 m
+     * avant celui de Hem : aucune extrémité libre à moins de 180 m, mais deux morceaux distincts. Jamais un autre
+     * itinéraire entre deux points d'un tracé continu.
+     *
+     *
+     * @param  list<string>  $points
+     */
+    private function bridges(string $acc, array $points, float $end): bool
+    {
+        if (count($points) < 2) {
+            return false;
+        }
+
+        return (bool) DB::selectOne(<<<'SQL'
+            WITH a0 AS (SELECT ST_GeomFromEWKB(decode(:acc, 'hex')) AS g),
+            parts AS (SELECT d.geom AS g FROM a0, LATERAL ST_Dump(ST_LineMerge(a0.g)) d),
+            ends AS (SELECT ST_StartPoint(g) AS p FROM parts UNION ALL SELECT ST_EndPoint(g) FROM parts),
+            free AS (SELECT ST_Collect(e.p) AS g FROM ends e WHERE (SELECT COUNT(*) FROM parts WHERE ST_DWithin(parts.g, e.p, 1)) = 1),
+            comp AS (SELECT g, ST_ClusterDBSCAN(g, :eps, 1) OVER () AS ck FROM parts),
+            att AS (
+                SELECT x.p, (SELECT comp.ck FROM comp WHERE ST_DWithin(comp.g, x.p, :end) ORDER BY ST_Distance(comp.g, x.p) LIMIT 1) AS ck
+                FROM (SELECT ST_GeomFromEWKB(decode(y, 'hex')) AS p FROM unnest(CAST(:pts AS text[])) y) x
+            )
+            SELECT bool_and(ST_DWithin(att.p, a0.g, :end2))
+                   AND (bool_or(free.g IS NOT NULL AND ST_DWithin(att.p, free.g, :end3)) OR COUNT(DISTINCT att.ck) >= 2)
+                   AND ST_MaxDistance(ST_Collect(att.p), ST_Collect(att.p)) > 2 * :end4 AS ok
+            FROM att, a0, free
+            SQL, ['acc' => $acc, 'pts' => '{'.implode(',', $points).'}', 'eps' => self::BRIDGE_END_M] + array_fill_keys(['end', 'end2', 'end3', 'end4'], $end))->ok;
+    }
+
+    /**
+     * Bout d'un groupe de morceaux arrêté hors du tracé, sur la voie d'une autre ligne (même réseau, même écartement) :
+     * le dessin de cette ligne depuis le bout jusqu'au tracé (au plus CARRIER_MAX_M), repris au bit près (source et
+     * provenance gardées), ou null. Saint-Germain-des-Fossés - Darsac roule sur Clermont-Ferrand - Saint-Just-sur-Loire
+     * de Courty, où s'arrête la trace de Puy-Guillaume - Courty, à Pont-de-Dore, où reprend son tracé (2,3 km).
+     *
+     * @param  list<int>  $owners  lignes qui portent les traces du groupe en principal (jamais porteuses)
+     * @return array{end: string, m: float, rows: list<array{0: string, 1: string, 2: array{0: ?string, 1: array<int, int>, 2: string}}>}|null
+     */
+    private function carrier(int $lineId, string $point, string $acc, float $end, array $owners): ?array
+    {
+        $path = DB::selectOne(<<<'SQL'
+            WITH pt AS (SELECT ST_GeomFromEWKB(decode(:p, 'hex')) AS p),
+            ab AS (SELECT ST_Buffer(ST_GeomFromEWKB(decode(:acc, 'hex')), :tol) AS g),
+            a0 AS (SELECT ST_GeomFromEWKB(decode(:acc2, 'hex')) AS g),
+            o AS (
+                SELECT rp.line_id, ST_LineMerge(ST_Collect(ST_Intersection(ST_Transform(rp.geom, 2154), ST_Buffer(pt.p, :reach)))) AS g
+                FROM line_reference_parts rp JOIN lines o ON o.id = rp.line_id JOIN lines l ON l.id = :line, pt
+                WHERE rp.line_id <> :line2 AND rp.line_id <> ALL(CAST(:owners AS bigint[])) AND rp.geom && ST_Transform(ST_Expand(pt.p, :reach2), 4326)
+                  AND ST_DWithin(ST_Transform(rp.geom, 2154), pt.p, :reach3)
+                  AND o.network IS NOT DISTINCT FROM l.network
+                  AND (o.gauge_mm_default IS NULL OR l.gauge_mm_default IS NULL OR o.gauge_mm_default = l.gauge_mm_default)
+                GROUP BY rp.line_id
+                HAVING MIN(ST_Distance(ST_Transform(rp.geom, 2154), pt.p)) <= :touch
+            ),
+            -- Morceau du dessin qui passe au bout, coupé au bout ; la moitié qui rejoint le tracé, hors du tracé.
+            seg AS (
+                SELECT o.line_id, d.geom AS g, ST_LineLocatePoint(d.geom, pt.p) AS f FROM o, pt, LATERAL ST_Dump(o.g) d
+                WHERE ST_DWithin(d.geom, pt.p, :touch2)
+            ),
+            half AS (
+                SELECT line_id, h.g FROM seg, LATERAL (VALUES (ST_LineSubstring(seg.g, 0, seg.f)), (ST_LineSubstring(seg.g, seg.f, 1))) h(g)
+                WHERE ST_Length(h.g) > 0
+            ),
+            out AS (SELECT half.line_id, d.geom AS g FROM half, ab, LATERAL ST_Dump(ST_CollectionExtract(ST_Difference(half.g, ab.g), 2)) d)
+            SELECT out.line_id, encode(ST_AsEWKB(out.g), 'hex') AS ewkb, ST_Length(out.g) AS m,
+                   encode(ST_AsEWKB(CASE WHEN ST_Distance(ST_StartPoint(out.g), pt.p) < ST_Distance(ST_EndPoint(out.g), pt.p) THEN ST_EndPoint(out.g) ELSE ST_StartPoint(out.g) END), 'hex') AS far
+            FROM out, pt, a0
+            WHERE ST_DWithin(out.g, pt.p, :touch3) AND ST_Length(out.g) <= :max
+              AND ST_DWithin(CASE WHEN ST_Distance(ST_StartPoint(out.g), pt.p) < ST_Distance(ST_EndPoint(out.g), pt.p) THEN ST_EndPoint(out.g) ELSE ST_StartPoint(out.g) END, a0.g, :end)
+            ORDER BY ST_Length(out.g) LIMIT 1
+            SQL, ['p' => $point, 'acc' => $acc, 'acc2' => $acc, 'tol' => self::MATCH_TOL_M, 'line' => $lineId, 'line2' => $lineId, 'end' => $end,
+            'max' => self::CARRIER_MAX_M, 'owners' => $this->pgIds($owners)] + array_fill_keys(['reach', 'reach2', 'reach3'], self::CARRIER_MAX_M) + array_fill_keys(['touch', 'touch2', 'touch3'], self::CARRIER_TOUCH_M));
+        if (! $path) {
+            return null;
+        }
+        $rows = $this->sharedDrawing($lineId, null, $path->ewkb, (float) $path->m, $acc, [(int) $path->line_id], self::CARRIER_TOUCH_M);
+
+        return $rows ? ['end' => (string) $path->far, 'm' => (float) $path->m, 'rows' => $rows] : null;
+    }
+
+    /**
+     * Dessin déjà construit de la section par la ligne qui porte en principal les traces rattachées en second : ses
+     * morceaux (source et provenance gardées) dans un couloir de BRIDGE_END_M autour du morceau qui comble le trou,
+     * hors de la géométrie déjà retenue. Rendu seulement s'il couvre au moins 80 % du morceau. $owners : lignes
+     * prises en plus des propriétaires des traces $traceIds (ligne porteuse de carrier()), couloir de $width mètres.
+     *
+     * @param  list<int>  $owners
+     * @return list<array{0: string, 1: string, 2: array{0: ?string, 1: array<int, int>, 2: string}}>
+     */
+    private function sharedDrawing(int $lineId, ?string $traceIds, string $bridge, float $bridgeM, string $acc, array $owners = [], float $width = self::BRIDGE_END_M): array
+    {
+        $rows = DB::select(<<<'SQL'
+            WITH b AS (SELECT ST_Buffer(ST_GeomFromEWKB(decode(:b, 'hex')), :w) AS g),
+            a AS (SELECT ST_Buffer(ST_GeomFromEWKB(decode(:acc, 'hex')), :tol) AS g),
+            owners AS (SELECT DISTINCT st.line_id FROM source_traces st WHERE st.id IN (SELECT jsonb_array_elements_text(CAST(:ids AS jsonb))::bigint) AND st.line_id IS NOT NULL AND st.line_id <> :line
+                       UNION SELECT unnest(CAST(:owners AS bigint[]))),
+            o AS (
+                SELECT p.source, p.matched_source, p.matched_trace_ids, p.source_trace_ids,
+                       ST_CollectionExtract(ST_Difference(ST_Intersection(ST_Transform(p.geom, 2154), b.g), a.g), 2) AS g
+                FROM line_reference_parts p, b, a
+                WHERE p.line_id IN (SELECT line_id FROM owners) AND p.geom && ST_Transform(b.g, 4326) AND ST_Intersects(ST_Transform(p.geom, 2154), b.g)
+            )
+            SELECT source, matched_source, COALESCE(matched_trace_ids::text, '[]') AS mids, source_trace_ids::text AS ids, encode(ST_AsEWKB(d.geom), 'hex') AS ewkb, ST_Length(d.geom) AS m
+            FROM o, LATERAL ST_Dump(o.g) d
+            WHERE ST_Length(d.geom) >= 1
+            SQL, ['b' => $bridge, 'w' => $width, 'acc' => $acc, 'tol' => self::MATCH_TOL_M, 'ids' => $traceIds ?? '[]', 'line' => $lineId, 'owners' => $this->pgIds($owners)]);
+        if (array_sum(array_map(fn ($r) => (float) $r->m, $rows)) < 0.8 * $bridgeM) {
+            return [];
+        }
+
+        return array_map(fn ($r) => [(string) $r->source, (string) $r->ids, [$r->matched_source, (array) json_decode((string) $r->mids, true), (string) $r->ewkb]], $rows);
+    }
+
+    /**
+     * Morceaux ajoutés au tracé de la ligne (line_reference_parts).
+     *
+     * @param  array<int, array{0: ?string, 1: array<int, int>, 2: string}>  $added
+     */
+    private function insertParts(int $lineId, string $source, string $ids, array $added): void
+    {
+        foreach ($added as [$matched, $matchedIds, $ewkb]) {
+            DB::insert(<<<'SQL'
+                INSERT INTO line_reference_parts (line_id, source, source_trace_ids, matched_source, matched_trace_ids, length_m, geom, created_at, updated_at)
+                SELECT ?, ?, CAST(? AS jsonb), ?, CAST(? AS jsonb), ROUND(ST_Length(g))::int, ST_Multi(ST_Transform(g, 4326)), NOW(), NOW()
+                FROM (SELECT ST_GeomFromEWKB(decode(?, 'hex')) AS g) t
+                WHERE ST_Length(g) > 0
+                SQL, [$lineId, $source, $ids, $matched, $matched && $matched !== 'connector' ? json_encode($matchedIds) : null, $ewkb]);
+        }
+    }
+
+    /**
+     * Géométrie retenue enrichie des morceaux ajoutés (EWKB hex, Lambert-93).
+     *
+     * @param  array<int, array{0: ?string, 1: array<int, int>, 2: string}>  $added
+     */
+    private function accumulate(?string $acc, array $added): string
+    {
+        return DB::selectOne(<<<'SQL'
+            SELECT encode(ST_AsEWKB(ST_Union(ARRAY(
+                SELECT ST_GeomFromEWKB(decode(x, 'hex')) FROM unnest(CAST(:geoms AS text[])) x
+            ))), 'hex') AS ewkb
+            SQL, ['geoms' => '{'.implode(',', array_filter(array_merge([$acc], array_column($added, 2)))).'}'])->ewkb;
     }
 
     /**
@@ -947,6 +1378,17 @@ class BuildLineReferences extends Command
     private function km(float $m): string
     {
         return number_format($m / 1000, 1, ',', ' ');
+    }
+
+    /** Remet au pool de géométries les voies retenues pour la ligne (retirées ou coupées le temps du calcul). */
+    private function restorePool(array $ids): void
+    {
+        if (! $ids) {
+            return;
+        }
+        DB::delete('DELETE FROM cf_pool WHERE id = ANY(CAST(? AS bigint[]))', [$this->pgIds($ids)]);
+        DB::insert('INSERT INTO cf_pool SELECT * FROM lr_held WHERE id = ANY(CAST(? AS bigint[]))', [$this->pgIds($ids)]);
+        DB::delete('DELETE FROM lr_held WHERE id = ANY(CAST(? AS bigint[]))', [$this->pgIds($ids)]);
     }
 
     private function pgIds(array $ids): string

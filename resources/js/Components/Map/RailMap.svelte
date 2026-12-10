@@ -5,8 +5,9 @@
     import { get } from 'svelte/store';
     import { page, router } from '@inertiajs/svelte';
     import { i18n } from '$lib/i18n.js';
-    import { isOfflineView, neutralMapStyle, reportPartialMap } from '$lib/offlineMap.svelte.js';
-    import { applyBasemapTheme, basemapStyle, usesBasemap } from '$lib/basemap.js';
+    import { isOfflineView, reportPartialMap } from '$lib/offlineMap.svelte.js';
+    import { applyBasemapTheme, boldLabelFont, MAP_MAX_ZOOM } from '$lib/basemap.js';
+    import { pageMapStyle } from '$lib/mapStyle.svelte.js';
     import { afterPaint } from '$lib/afterPaint.js';
     import { loadMaplibre } from '$lib/loadMaplibre.js';
     import { registerPmtilesProtocol } from '$lib/pmtilesProtocol.js';
@@ -80,13 +81,16 @@
         levelCrossingTilesUrl,
     } from '$lib/levelCrossingMap.js';
     import {
-        SIGNALLING_DASH_GROUPS,
+        SIGNALLING_BLOCK_LAYER_IDS,
+        SIGNALLING_CONTROL_LAYER_ID,
         SIGNALLING_LAYER_IDS,
         SIGNALLING_SOURCE_ID,
         signallingLayers,
         signallingPopupHtml,
         signallingTilesUrl,
     } from '$lib/signallingMap.js';
+    // Coloration des tracés : libellés écrits le long des tracés (vitesse, tension, cantonnement).
+    import { COLORING_LABEL_LAYER_ID, coloringLabelLayer } from '$lib/lineColoring.js';
     // Calque facultatif « Voies vertes » (OpenStreetMap, sur d'anciennes emprises), toutes époques.
     import {
         GREENWAY_LAYER_IDS,
@@ -98,7 +102,23 @@
         greenwayTilesUrl,
     } from '$lib/greenwayMap.js';
     // Gares : fichier de l'époque demandé seulement en approchant du zoom où elles se dessinent.
+    import { createLongPress } from '$lib/placeHistory.js';
     import { STATIONS_MIN_ZOOM, noStations, stationsToLoad } from '$lib/mapStations.js';
+    import { tileUrl, tilesCovering } from '$lib/eraPlayback.js';
+    // Version des données de chaque époque dans l'adresse des tuiles et des gares (`?v=`).
+    import { compareVersionFor, versionFor, versionParam } from '$lib/eraVersions.js';
+    // Rideau de comparaison : deux époques sur la même carte, découpées de part et d'autre.
+    import {
+        CLIP_END_ID,
+        CLIP_LEFT_ID,
+        CLIP_RIGHT_ID,
+        CURTAIN_DEFAULT,
+        clipBox,
+        clipLayer,
+        sideAt,
+        twinId,
+        twinLayer,
+    } from '$lib/eraCurtain.js';
 
     /**
      * Composant carte interactive du réseau ferré VFF.
@@ -133,9 +153,21 @@
         // Cache-bust : si on passe un timestamp, il est ajouté en query sur les
         // URLs MVT/GeoJSON pour forcer le rafraîchissement après un import.
         dataVersion = null,
+        // Versions des données par époque ({ [année]: { tiles, stations } }, lib/eraVersions.js) : prioritaires
+        // sur dataVersion pour les tracés, les gares et la comparaison. Une époque que rien n'a changé garde
+        // ses adresses, donc les tuiles gardées par le navigateur.
+        eraVersions = null,
+        // Version des données de toutes les époques (tuiles de la vue « Toutes les époques »), repli sur dataVersion.
+        stackVersion = null,
         // Callback appelé au clic sur une ligne. Si fourni, on N'affiche PAS la
         // popup par défaut (le parent gère le rendu via un drawer custom).
         onLineClick = null,
+        // « Qu'y avait-il ici ? » : rappelé avec { lng, lat, x, width } (x : position horizontale du point dans
+        // la carte, largeur de la carte) au clic droit ou à l'appui long (téléphone). Sans lui, aucun geste
+        // n'est capté et le menu du navigateur reste celui d'origine.
+        onPlacePick = null,
+        // Repère posé sur le lieu interrogé ({ lng, lat }) ou null.
+        placeMarker = null,
         // Slot enfants pour overlays positionnés dans le wrapper de la carte
         // (drawer fiche, etc.). Ne s'étend pas au-delà du canvas carto.
         children = null,
@@ -151,7 +183,8 @@
         // menacée, réouverture) décrivent l'état ACTUEL d'une ligne : ils ne
         // s'affichent qu'à cette décennie, jamais sur la carte de 1900 ou 1960.
         currentEra = 2030,
-        // Couleur des tracés : 'traffic' (défaut) | 'electrification' | 'gauge' (cf. MAP_MODES).
+        // Couleur des tracés : 'traffic' (défaut) | 'electrification' | 'gauge' (cf. MAP_MODES), et sur
+        // /maps 'speed' | 'signalling' (MAP_COLORINGS ; la signalisation demande aussi `signalling`).
         mode = 'traffic',
         // Itinéraire historique à tracer (réponse de /api/v1/route) ou null.
         route = null,
@@ -172,10 +205,13 @@
         // Liens des bulles ouverts dans un nouvel onglet (carte intégrée dans un autre site).
         popupLinksNewTab = false,
         // Vue : 'era' (une décennie, couches habituelles), 'compare' (changements entre `era`
-        // et `compareEra`) ou 'stack' (toutes les décennies empilées).
+        // et `compareEra`), 'curtain' (rideau : `era` à gauche, `compareEra` à droite) ou 'stack'
+        // (toutes les décennies empilées).
         view = 'era',
         // Seconde décennie de la comparaison (la plus récente ; `era` est la plus ancienne).
         compareEra = null,
+        // Position du rideau (vue 'curtain'), en pour cent de la largeur de la carte.
+        curtain = CURTAIN_DEFAULT,
         // Bouton « Me localiser » (sur action du visiteur seulement ; position gardée dans le navigateur).
         geolocate = false,
         // Accidents à afficher (FeatureCollection de GET /api/v1/accidents.geojson) ou null (calque
@@ -193,6 +229,18 @@
         // Rappelé avec le zoom à la fin de chaque déplacement (le parent affiche alors une aide,
         // par exemple « zoomez pour voir les passages à niveau »).
         onZoomChange = null,
+        // Rappelé avec { center: [lon, lat], zoom } à la fin de chaque déplacement fait après le
+        // chargement (pas au cadrage d'ouverture) : le parent écrit la vue dans l'adresse.
+        onViewChange = null,
+        // Rappelé avec les limites de la zone visible (LngLatBounds de MapLibre) au chargement puis à la
+        // fin de chaque déplacement : le parent en tire la « Liste de ce qui est affiché » (alternative
+        // textuelle à la carte, lib/mapListing.js).
+        onBoundsChange = null,
+        // Lecture des époques (lib/eraPlayback.js) : rappelé avec l'année quand la carte a fini de dessiner
+        // une ère (premier « idle » après le changement), et ère suivante à précharger (tuiles de la zone
+        // visible, cache du navigateur) ou null. Une seule ère d'avance, jamais toutes.
+        onEraShown = null,
+        preloadEra = null,
         // Teinte d'époque du fond (lib/eraTint.js) voulue par le visiteur. Coupée aussi quand le
         // système demande un contraste renforcé, hors de la vue « une décennie » et sous un fond
         // historique de l'IGN (rendu d'origine).
@@ -415,7 +463,12 @@
     let destroyed = false;
 
     const TILES_BASE = '/api/v1/eras';
-    const FADE_MS = 350;
+    // Fondu des tracés au changement d'ère ; aucun si le visiteur demande moins d'animations (RGAA 13.8).
+    const FADE_MS =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+            ? 0
+            : 350;
 
     // Couche prête (évènement `load` reçu). NB : `map.isStyleLoaded()` vaut false
     // tant que des tuiles chargent → l'utiliser comme garde faisait IGNORER un
@@ -429,46 +482,21 @@
     let onBasemap = $state(false);
 
     /**
+     * Fond de la carte (lib/mapStyle.svelte.js, le même choix que les petites cartes des fiches), et
+     * `onBasemap` posé quand c'est le fond libre de VFF.
+     *
      * @param {boolean} offline page lue sans réseau : fond libre de VFF ou fond neutre, rien d'un tiers
      * @returns {string | import('maplibre-gl').StyleSpecification}
      */
     function buildStyle(offline) {
-        if (offline) return neutralMapStyle({ dark: theme.isDark, lang: get(i18n).language });
-        // Fond libre de VFF en ligne, si l'option maps.basemap.online est active.
-        const basemap = page.props.basemap;
-        if (usesBasemap(basemap, false)) {
-            return basemapStyle({
-                url: basemap.url,
-                attribution: basemap.attribution,
-                dark: theme.isDark,
-                lang: get(i18n).language,
-            });
-        }
-        const key = import.meta.env.VITE_MAPTILER_KEY;
-        if (key) {
-            return `https://api.maptiler.com/maps/basic-v2/style.json?key=${key}`;
-        }
-        // Fond carto par défaut : OpenStreetMap raster (look iconique).
-        // `maxzoom: 19` est essentiel - sinon MapLibre tente de fetcher z=20+
-        // qui n'existe pas → 404 + overzoom flou.
-        return {
-            version: 8,
-            sources: {
-                'osm-raster': {
-                    type: 'raster',
-                    tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-                    tileSize: 256,
-                    maxzoom: 19,
-                    attribution: get(i18n).t('common.osm_attribution', {
-                        link: '<a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-                    }),
-                },
-            },
-            layers: [{ id: 'osm', type: 'raster', source: 'osm-raster' }],
-            // OpenFreeMap sert des polices Noto Sans complètes (vs demotiles qui
-            // renvoyait des 404 sur "Open Sans Semibold").
-            glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
-        };
+        const background = pageMapStyle(offline, {
+            pmtiles: registerPmtilesProtocol(maplibregl),
+            osmAttribution: get(i18n).t('common.osm_attribution', {
+                link: '<a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+            }),
+        });
+        onBasemap = background.onBasemap;
+        return background.style;
     }
 
     function bustParam() {
@@ -478,20 +506,23 @@
     // Tuiles allégées (`fields=map`) : seulement les propriétés que lisent les couches, les filtres de la
     // légende et le clic ci-dessous (App\Enums\TileFields::MAP_PROPERTIES). Une propriété lue ici doit y figurer.
     function tilesUrlForEra(year) {
-        const version = dataVersion ? `&v=${dataVersion}` : '';
+        const version = versionParam(versionFor(eraVersions, year, 'tiles', dataVersion), '&');
         return `${window.location.origin}${TILES_BASE}/${year}/tiles/{z}/{x}/{y}.mvt?fields=map${version}`;
     }
 
     function compareTilesUrl(from, to) {
-        return `${window.location.origin}${TILES_BASE}/${from}/compare/${to}/tiles/{z}/{x}/{y}.mvt${bustParam()}`;
+        const version = versionParam(compareVersionFor(eraVersions, from, to, dataVersion));
+        return `${window.location.origin}${TILES_BASE}/${from}/compare/${to}/tiles/{z}/{x}/{y}.mvt${version}`;
     }
 
     function stackTilesUrl() {
-        return `${window.location.origin}${TILES_BASE}/stacked/tiles/{z}/{x}/{y}.mvt${bustParam()}`;
+        const version = versionParam(stackVersion ?? dataVersion);
+        return `${window.location.origin}${TILES_BASE}/stacked/tiles/{z}/{x}/{y}.mvt${version}`;
     }
 
     function stationsUrlForEra(year) {
-        return `${TILES_BASE}/${year}/stations.geojson${bustParam()}`;
+        const version = versionParam(versionFor(eraVersions, year, 'stations', dataVersion));
+        return `${TILES_BASE}/${year}/stations.geojson${version}`;
     }
 
     // Dernier fichier des gares posé sur la source `vff-stations` (adresse), null tant qu'aucun.
@@ -713,7 +744,7 @@
                 'text-size': 13,
                 'text-offset': [0, 1.2],
                 'text-anchor': 'top',
-                'text-font': ['Noto Sans Bold'],
+                'text-font': boldLabelFont(map.getStyle().glyphs),
             },
             paint: {
                 'text-color': '#1a1a1a',
@@ -749,7 +780,13 @@
             maxzoom: def.maxzoom,
         });
         // Insère AVANT le layer des lignes pour qu'il passe en-dessous.
-        const beforeId = ['vff-lines-threatened', ...LINE_LAYERS].find((id) => map.getLayer(id));
+        // Sous le découpage du rideau s'il existe (le fond OpenRailwayMap couvre toute la carte).
+        const beforeId = [
+            CLIP_LEFT_ID,
+            'vff-lines-reopening',
+            'vff-lines-threatened',
+            ...LINE_LAYERS,
+        ].find((id) => map.getLayer(id));
         map.addLayer(
             {
                 id: OVERLAY_LAYER_ID,
@@ -827,8 +864,71 @@
             map.setPaintProperty('vff-stations-points', 'circle-opacity', 1);
             map.setPaintProperty('vff-stations-points', 'circle-stroke-opacity', 1);
             map.setPaintProperty('vff-stations-labels', 'text-opacity', 1);
+            reportShown(year);
         }, FADE_MS);
     }
+
+    // ── Lecture des époques : ère dessinée, ère suivante préchargée ──
+    // L'ère est « montrée » au premier idle qui suit le changement de tuiles (tuiles chargées et fondu
+    // fini) ; un changement plus récent rend caduc l'avis du précédent.
+    let shownToken = 0;
+    function reportShown(year) {
+        if (typeof onEraShown !== 'function' || !map) return;
+        const token = ++shownToken;
+        map.once('idle', () => {
+            if (token === shownToken && map) onEraShown(year);
+        });
+    }
+
+    // Tuiles (et gares, assez près) de l'ère suivante sur la zone visible, demandées en basse priorité :
+    // le navigateur les garde en cache (max-age des tuiles), MapLibre les y trouve au changement d'ère.
+    // Rien n'est gardé en mémoire ici, sinon l'adresse et l'heure de la demande (pas de seconde demande
+    // tant que le cache la sert encore).
+    const PREFETCH_TTL_MS = 50_000;
+    // Simple registre, rien de réactif.
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity
+    const prefetchedAt = new Map();
+    function prefetchEra(year) {
+        if (!map) return;
+        const b = map.getBounds();
+        const zoomNow = map.getZoom();
+        const bounds = {
+            west: b.getWest(),
+            south: b.getSouth(),
+            east: b.getEast(),
+            north: b.getNorth(),
+        };
+        const template = tilesUrlForEra(year);
+        const urls = tilesCovering(bounds, zoomNow).map((tile) => tileUrl(template, tile));
+        const stations = stationsToLoad(zoomNow, stationsUrlForEra(year), null);
+        if (stations) urls.push(stations);
+        const now = Date.now();
+        for (const [url, at] of prefetchedAt)
+            if (now - at > PREFETCH_TTL_MS) prefetchedAt.delete(url);
+        for (const url of urls) {
+            if (prefetchedAt.has(url)) continue;
+            prefetchedAt.set(url, now);
+            fetch(url, { priority: 'low' })
+                .then((r) => r.arrayBuffer())
+                .catch(() => prefetchedAt.delete(url));
+        }
+    }
+
+    $effect(() => {
+        const year = preloadEra;
+        if (year == null || !map || !layersReady) return;
+        const run = () => prefetchEra(year);
+        // Après le fondu en cours : l'ère affichée passe d'abord.
+        const timer = setTimeout(() => {
+            if (!map) return;
+            if (map.loaded()) run();
+            else map.once('idle', run);
+        }, FADE_MS + 50);
+        return () => {
+            clearTimeout(timer);
+            map?.off('idle', run);
+        };
+    });
 
     // Lien d'une bulle vers la fiche : même onglet (navigation Inertia) sur le site, nouvel
     // onglet signalé dans la carte intégrée (sinon la fiche s'ouvrirait dans le cadre du site hôte).
@@ -855,100 +955,173 @@
         }
     }
 
-    function setupInteractions() {
-        // Click sur un tracé → soit callback parent (drawer), soit popup fallback.
-        map.on('click', LINE_LAYERS, (e) => {
-            if (!e.features?.length || overlayAt(e.point)) return;
-            const props = e.features[0].properties;
+    // Clic sur un tracé → soit callback parent (fiche latérale), soit bulle. `side` : côté du rideau
+    // dont la couche a été cliquée ('left' hors rideau) ; un tracé masqué par le rideau est ignoré.
+    function onLineFeatureClick(e, side) {
+        if (!e.features?.length || overlayAt(e.point) || curtainSideAt(e.point) !== side) return;
+        const lineEra = side === 'right' ? compareEra : era;
+        const props = e.features[0].properties;
 
-            const line = {
-                slug: props.line_slug,
-                name: props.line_name,
-                code: props.line_code,
-                status: props.status,
-                traffic_type: props.traffic_type,
-                is_lgv: isTrue(props.is_lgv),
-                network: props.network,
-                // Exploitation associative : tourist_train | velorail | museum
-                heritage_kind: isTrue(props.is_heritage)
-                    ? (props.heritage_kind ?? 'tourist_train')
-                    : null,
-                era,
-                // Valeurs au niveau LIGNE → cohérentes quel que soit le trait/voie cliqué
-                max_speed_kmh: props.line_max_speed ?? props.max_speed_kmh,
-                electrified: props.line_electrified ?? props.electrified,
-                voltage_v: props.line_voltage_v ?? props.voltage_v,
-            };
+        const line = {
+            slug: props.line_slug,
+            name: props.line_name,
+            code: props.line_code,
+            status: props.status,
+            traffic_type: props.traffic_type,
+            is_lgv: isTrue(props.is_lgv),
+            network: props.network,
+            // Exploitation associative : tourist_train | velorail | museum
+            heritage_kind: isTrue(props.is_heritage)
+                ? (props.heritage_kind ?? 'tourist_train')
+                : null,
+            era: lineEra,
+            // Valeurs au niveau LIGNE → cohérentes quel que soit le trait/voie cliqué
+            max_speed_kmh: props.line_max_speed ?? props.max_speed_kmh,
+            electrified: props.line_electrified ?? props.electrified,
+            voltage_v: props.line_voltage_v ?? props.voltage_v,
+        };
 
-            // Si le parent a fourni onLineClick, on lui délègue (fiche latérale)
-            if (typeof onLineClick === 'function') {
-                onLineClick(line);
-                // Téléphone : la fiche s'ouvre en bas de la carte ; le point cliqué remonte
-                // dans la partie visible au lieu de rester caché dessous.
-                if (mapContainer.clientWidth <= 600) {
-                    map.easeTo({
-                        center: e.lngLat,
-                        offset: [0, -mapContainer.clientHeight * 0.25],
-                        duration: 300,
-                    });
-                }
-                return;
+        // Si le parent a fourni onLineClick, on lui délègue (fiche latérale)
+        if (typeof onLineClick === 'function') {
+            onLineClick(line);
+            // Téléphone : la fiche s'ouvre en bas de la carte ; le point cliqué remonte
+            // dans la partie visible au lieu de rester caché dessous.
+            if (mapContainer.clientWidth <= 600) {
+                map.easeTo({
+                    center: e.lngLat,
+                    offset: [0, -mapContainer.clientHeight * 0.25],
+                    duration: 300,
+                });
             }
+            return;
+        }
 
-            // Bulle MapLibre (carte intégrée) : mêmes mots que la fiche latérale et la légende.
-            const t = get(i18n).t;
-            const lang = get(i18n).language;
-            const sep = colon(lang);
-            const row = (label, value) =>
-                `<li><span class="rail-popup-label">${escapeHtml(label)}${sep}</span>${escapeHtml(value)}</li>`;
-            const when = era === currentEra ? t('maps.drawer.today') : String(era);
-            const traffic = trafficInfo(line, t);
-            const rows = [
-                row(t('maps.drawer.status'), `${statusLabel(line.status, t)} (${when})`),
-                traffic
-                    ? row(
-                          t(line.heritage_kind ? 'maps.drawer.heritage' : 'maps.drawer.traffic'),
-                          traffic.label,
-                      )
-                    : '',
-                line.network
-                    ? row(t('maps.drawer.network'), t(`maps.networks.${line.network}`))
-                    : '',
-                line.max_speed_kmh
-                    ? row(
-                          t('maps.drawer.max_speed'),
-                          `${formatNumber(line.max_speed_kmh, lang)}\u00a0km/h`,
-                      )
-                    : '',
-                isTrue(line.electrified)
-                    ? row(
-                          t('maps.drawer.electrification'),
-                          electrificationInfo(line.voltage_v, t, lang).label,
-                      )
-                    : '',
-            ].join('');
-            const href = line.slug ? `/lines/${encodeURIComponent(line.slug)}` : null;
-            const html = `<div class="rail-popup"><p class="rail-popup-title">${escapeHtml(line.name ?? t('maps.drawer.fallback_line_name'))}</p><ul>${rows}</ul>${popupLink(href)}</div>`;
-            openPopup(e.lngLat, html, href);
-        });
+        // Bulle MapLibre (carte intégrée) : mêmes mots que la fiche latérale et la légende.
+        const t = get(i18n).t;
+        const lang = get(i18n).language;
+        const sep = colon(lang);
+        const row = (label, value) =>
+            `<li><span class="rail-popup-label">${escapeHtml(label)}${sep}</span>${escapeHtml(value)}</li>`;
+        const when = lineEra === currentEra ? t('maps.drawer.today') : String(lineEra);
+        const traffic = trafficInfo(line, t);
+        const rows = [
+            row(t('maps.drawer.status'), `${statusLabel(line.status, t)} (${when})`),
+            traffic
+                ? row(
+                      t(line.heritage_kind ? 'maps.drawer.heritage' : 'maps.drawer.traffic'),
+                      traffic.label,
+                  )
+                : '',
+            line.network ? row(t('maps.drawer.network'), t(`maps.networks.${line.network}`)) : '',
+            line.max_speed_kmh
+                ? row(
+                      t('maps.drawer.max_speed'),
+                      `${formatNumber(line.max_speed_kmh, lang)}\u00a0km/h`,
+                  )
+                : '',
+            isTrue(line.electrified)
+                ? row(
+                      t('maps.drawer.electrification'),
+                      electrificationInfo(line.voltage_v, t, lang).label,
+                  )
+                : '',
+        ].join('');
+        const href = line.slug ? `/lines/${encodeURIComponent(line.slug)}` : null;
+        const html = `<div class="rail-popup"><p class="rail-popup-title">${escapeHtml(line.name ?? t('maps.drawer.fallback_line_name'))}</p><ul>${rows}</ul>${popupLink(href)}</div>`;
+        openPopup(e.lngLat, html, href);
+    }
+
+    // Clic sur une gare → bulle (celle de l'époque du côté cliqué, avec le rideau).
+    function onStationClick(e, side) {
+        if (!e.features?.length || accidentAt(e.point) || levelCrossingAt(e.point)) return;
+        if (curtainSideAt(e.point) !== side) return;
+        const props = e.features[0].properties;
+        const href = props.slug ? `/stations/${encodeURIComponent(props.slug)}` : null;
+        const html = stationPopupHtml(props, popupLink(href, 'maps.drawer.view_station'));
+        openPopup(e.lngLat, html, href);
+    }
+
+    function setupInteractions() {
+        map.on('click', LINE_LAYERS, (e) => onLineFeatureClick(e, 'left'));
         map.on('mouseenter', LINE_LAYERS, () => (map.getCanvas().style.cursor = 'pointer'));
         map.on('mouseleave', LINE_LAYERS, () => (map.getCanvas().style.cursor = ''));
 
-        // Click sur une gare → popup
-        map.on('click', 'vff-stations-points', (e) => {
-            if (!e.features?.length || accidentAt(e.point) || levelCrossingAt(e.point)) return;
-            const props = e.features[0].properties;
-            const href = props.slug ? `/stations/${encodeURIComponent(props.slug)}` : null;
-            const html = stationPopupHtml(props, popupLink(href, 'maps.drawer.view_station'));
-            openPopup(e.lngLat, html, href);
-        });
+        map.on('click', 'vff-stations-points', (e) => onStationClick(e, 'left'));
         map.on(
             'mouseenter',
             'vff-stations-points',
             () => (map.getCanvas().style.cursor = 'pointer'),
         );
         map.on('mouseleave', 'vff-stations-points', () => (map.getCanvas().style.cursor = ''));
+        if (typeof onPlacePick === 'function') setupPlacePick();
     }
+
+    // Clic droit (ordinateur) et appui long (téléphone) : le lieu sous le doigt ou le pointeur.
+    // Le menu du navigateur est remplacé ; l'événement `contextmenu` qui suit un appui long (Android) est ignoré.
+    let lastLongPress = 0;
+    function pickAt(clientX, clientY) {
+        const container = map?.getCanvasContainer();
+        if (!container) return;
+        const box = container.getBoundingClientRect();
+        const x = clientX - box.left;
+        const lngLat = map.unproject([x, clientY - box.top]);
+        onPlacePick?.({ lng: lngLat.lng, lat: lngLat.lat, x, width: box.width });
+    }
+
+    function setupPlacePick() {
+        const container = map.getCanvasContainer();
+        container.style.webkitTouchCallout = 'none';
+        container.addEventListener('contextmenu', (ev) => {
+            ev.preventDefault();
+            if (performance.now() - lastLongPress < 1000) return;
+            pickAt(ev.clientX, ev.clientY);
+        });
+        const press = createLongPress({
+            onPress: (x, y) => {
+                lastLongPress = performance.now();
+                pickAt(x, y);
+            },
+        });
+        container.addEventListener(
+            'touchstart',
+            (ev) => press.start(ev.touches[0].clientX, ev.touches[0].clientY, ev.touches.length),
+            { passive: true },
+        );
+        container.addEventListener(
+            'touchmove',
+            (ev) => press.move(ev.touches[0].clientX, ev.touches[0].clientY),
+            { passive: true },
+        );
+        for (const type of ['touchend', 'touchcancel']) {
+            container.addEventListener(type, press.cancel, { passive: true });
+        }
+    }
+
+    /** Centre de la carte (entrée « Qu'y avait-il ici ? » au clavier), ou null tant qu'elle n'est pas créée. */
+    export function getCenter() {
+        if (!map) return null;
+        const c = map.getCenter();
+        return { lng: c.lng, lat: c.lat };
+    }
+
+    // Repère du lieu interrogé : un rond, caché des lecteurs d'écran (le panneau décrit le lieu).
+    let pin = null;
+    $effect(() => {
+        const at = placeMarker;
+        if (!map || !layersReady || !maplibregl) return;
+        if (!at) {
+            pin?.remove();
+            pin = null;
+            return;
+        }
+        if (!pin) {
+            const el = document.createElement('div');
+            el.className = 'place-pin';
+            el.setAttribute('aria-hidden', 'true');
+            pin = new maplibregl.Marker({ element: el, anchor: 'center' });
+        }
+        pin.setLngLat([at.lng, at.lat]).addTo(map);
+    });
 
     // Vue (centre + zoom) appliquée à la carte. La page d'intégration lit
     // ?center= et ?zoom= dans SON onMount, qui s'exécute APRÈS celui de RailMap :
@@ -996,27 +1169,27 @@
 
     onMount(() => {
         afterPaint()
-            .then(() => (destroyed ? null : loadMaplibre()))
+            // Échec du téléchargement : la place de la carte reste réservée (fond uni), comme hors ligne
+            // sans tuiles ; le reste de la page fonctionne. Seul ce téléchargement est avalé : une erreur
+            // à la création de la carte (WebGL absent...) reste une rejection non gérée, que lib/clientErrors.js remonte.
+            .then(() => (destroyed ? null : loadMaplibre().catch(() => null)))
             .then((loaded) => {
                 if (!loaded || destroyed) return;
                 maplibregl = loaded;
                 createMap();
-            })
-            // Échec du téléchargement : la place de la carte reste réservée (fond uni), comme hors ligne
-            // sans tuiles ; le reste de la page fonctionne.
-            .catch(() => {});
+            });
     });
 
     function createMap() {
         appliedView = viewKey(center, zoom);
         const offline = isOfflineView(page.props);
         if (offline) releasePartialMap = reportPartialMap();
-        onBasemap = registerPmtilesProtocol(maplibregl) && usesBasemap(page.props.basemap, offline);
         map = new maplibregl.Map({
             container: mapContainer,
             style: buildStyle(offline),
             center,
             zoom,
+            maxZoom: MAP_MAX_ZOOM,
             ...initialView(),
             locale: controlsLocale(),
             attributionControl: { compact: true },
@@ -1049,10 +1222,21 @@
             applySignalling(signalling, signallingYear);
             applyGreenways(greenways);
             map.on('zoomend', () => syncStations());
+            if (typeof onBoundsChange === 'function') {
+                onBoundsChange(map.getBounds());
+                map.on('moveend', () => onBoundsChange(map.getBounds()));
+            }
+            if (typeof onViewChange === 'function') {
+                map.on('moveend', () => {
+                    const c = map.getCenter();
+                    onViewChange({ center: [c.lng, c.lat], zoom: map.getZoom() });
+                });
+            }
             if (typeof onZoomChange === 'function') {
                 onZoomChange(map.getZoom());
                 map.on('zoomend', () => onZoomChange(map.getZoom()));
             }
+            reportShown(era);
         });
     }
 
@@ -1066,8 +1250,27 @@
         for (const id of LINE_LAYERS) {
             if (!map.getLayer(id)) continue;
             if (!(id in lineBaseColor)) lineBaseColor[id] = map.getPaintProperty(id, 'line-color');
-            map.setPaintProperty(id, 'line-color', modeColorExpr(m, lineBaseColor[id]));
+            for (const target of withTwin(id)) {
+                map.setPaintProperty(target, 'line-color', modeColorExpr(m, lineBaseColor[id]));
+            }
         }
+        applyColoringLabels(m);
+    }
+
+    // Libellés de la coloration (lib/lineColoring.js), sous les gares : retirés puis reposés à chaque
+    // changement ; ceux de la signalisation attendent que sa source soit posée (applySignalling).
+    function applyColoringLabels(m) {
+        if (!map || !layersReady) return;
+        if (map.getLayer(COLORING_LABEL_LAYER_ID)) map.removeLayer(COLORING_LABEL_LAYER_ID);
+        const layer = coloringLabelLayer(m, {
+            font: boldLabelFont(map.getStyle().glyphs),
+            lang: get(i18n).language,
+        });
+        if (!layer || !map.getSource(layer.source)) return;
+        map.addLayer(
+            layer,
+            map.getLayer('vff-stations-points') ? 'vff-stations-points' : undefined,
+        );
     }
 
     $effect(() => applyMode(mode));
@@ -1083,10 +1286,11 @@
     // Réactif : ère, vue, réglage ou préférences changés → teinte du fond mise à jour.
     $effect(() => applyTint(tintSettings, reducedMotion.current));
 
-    // Réactif : changement d'époque OU de dataVersion → fade + swap des sources
+    // Réactif : changement d'époque OU de version des données → fade + swap des sources
     $effect(() => {
-        // Touche les deux props pour que Svelte tracke leur dépendance.
+        // Touche les props pour que Svelte tracke leur dépendance.
         dataVersion;
+        eraVersions;
         fadeAndSwap(era);
     });
 
@@ -1101,7 +1305,7 @@
         [...(hidden ?? [])];
         if (!map || !layersReady) return;
         for (const id of [...LINE_LAYERS, CASING_LAYER_ID]) {
-            if (map.getLayer(id)) map.setFilter(id, LINE_FILTERS[id]());
+            for (const target of withTwin(id)) map.setFilter(target, LINE_FILTERS[id]());
         }
     });
 
@@ -1131,7 +1335,7 @@
     $effect(() => {
         const slug = selectedLine;
         if (!map || !layersReady || !map.getLayer(SELECTED_LAYER_ID)) return;
-        map.setFilter(SELECTED_LAYER_ID, selectedFilter(slug));
+        for (const id of withTwin(SELECTED_LAYER_ID)) map.setFilter(id, selectedFilter(slug));
     });
 
     // ── Vues par époque : comparaison de deux décennies, toutes les décennies empilées ──
@@ -1280,12 +1484,22 @@
         if (!map || !layersReady) return;
         const comparing = v === 'compare' && from != null && to != null && from !== to;
         const stacking = v === 'stack';
+        const curtained = v === 'curtain' && from != null && to != null && from !== to;
         if (comparing) ensureCompareLayers(compareTilesUrl(from, to));
         if (stacking) ensureStackLayer();
+        if (curtained) ensureCurtain(to);
         for (const layer of map.getStyle().layers) {
             if (BASE_SOURCES.includes(layer.source)) {
                 setVisibility(layer.id, !comparing && !stacking);
             }
+            if (TWIN_SOURCES.includes(layer.source)) setVisibility(layer.id, curtained);
+        }
+        for (const id of [CLIP_LEFT_ID, CLIP_RIGHT_ID, CLIP_END_ID]) setVisibility(id, curtained);
+        if (curtainOn !== curtained) {
+            curtainOn = curtained;
+            relocateFreeLayers(curtained);
+            popup?.remove();
+            map.triggerRepaint();
         }
         for (const group of COMPARE_DASHES) {
             setVisibility(group.id, comparing);
@@ -1297,6 +1511,117 @@
     }
 
     $effect(() => applyView(view, era, compareEra));
+
+    // ── Rideau : `era` à gauche, `compareEra` à droite, sur la même carte ──
+    // Les couches des sources habituelles sont copiées (couches jumelles, lib/eraCurtain.js) sur deux
+    // sources de l'époque de droite ; trois couches sans dessin règlent le découpage WebGL autour des
+    // deux groupes. Une seule carte : un seul fond, un seul jeu de commandes, aucun décalage à synchroniser.
+    const TWIN_SOURCES = BASE_SOURCES.map(twinId);
+    // Rideau affiché (couches jumelles visibles) ; époque et fichier des gares posés à droite.
+    let curtainOn = false;
+    let twinEra = null;
+    let twinStationsLoaded = null;
+
+    /** La couche et sa jumelle de droite si elle existe (réglages communs : filtres, couleurs). */
+    function withTwin(id) {
+        if (!map?.getLayer(id)) return [];
+        return map.getLayer(twinId(id)) ? [id, twinId(id)] : [id];
+    }
+
+    /** Côté du rideau sous un point de la carte ; toujours la gauche sans rideau. */
+    function curtainSideAt(point) {
+        if (!curtainOn || !mapContainer) return 'left';
+        return sideAt(point.x, curtain, mapContainer.clientWidth);
+    }
+
+    // Boîte de découpe lue à chaque image : la position suit le rideau sans recréer de couche.
+    const clipFor = (side) => (gl) =>
+        clipBox(side, curtain, gl.drawingBufferWidth, gl.drawingBufferHeight);
+
+    function syncTwinStations(year = compareEra) {
+        const source = map?.getSource(twinId('vff-stations'));
+        if (!source || year == null) return;
+        const url = stationsToLoad(map.getZoom(), stationsUrlForEra(year), twinStationsLoaded);
+        if (!url) return;
+        twinStationsLoaded = url;
+        source.setData(url);
+    }
+
+    function restingOpacity(id) {
+        if (id in LINE_LAYER_OPACITY) return { 'line-opacity': lineOpacity(id) };
+        if (id === CASING_LAYER_ID) return { 'line-opacity': casingOpacity() };
+        if (id === 'vff-stations-points')
+            return { 'circle-opacity': 1, 'circle-stroke-opacity': 1 };
+        if (id === 'vff-stations-labels') return { 'text-opacity': 1 };
+        return {};
+    }
+
+    function ensureCurtain(year) {
+        if (map.getSource(twinId('vff-lines'))) {
+            if (year !== twinEra) {
+                twinEra = year;
+                map.getSource(twinId('vff-lines')).setTiles([tilesUrlForEra(year)]);
+                syncTwinStations(year);
+                map.setFilter(twinId('vff-lines-threatened'), buildThreatenedFilter(year));
+                map.setFilter(twinId('vff-lines-reopening'), buildReopeningFilter(year));
+            }
+            return;
+        }
+        twinEra = year;
+        map.addSource(twinId('vff-lines'), {
+            type: 'vector',
+            tiles: [tilesUrlForEra(year)],
+            minzoom: 0,
+            maxzoom: 14,
+        });
+        map.addSource(twinId('vff-stations'), { type: 'geojson', data: noStations() });
+        syncTwinStations(year);
+        // Couches habituelles, dans l'ordre de la pile, et la première couche posée au-dessus d'elles.
+        const layers = map.getStyle().layers;
+        const base = layers.filter((l) => BASE_SOURCES.includes(l.source));
+        const lastIndex = layers.indexOf(base[base.length - 1]);
+        const above = layers[lastIndex + 1]?.id;
+        map.addLayer(clipLayer(CLIP_LEFT_ID, clipFor('left')), base[0].id);
+        map.addLayer(clipLayer(CLIP_RIGHT_ID, clipFor('right')), above);
+        for (const layer of base) {
+            const twin = twinLayer(layer);
+            if (layer.id === 'vff-lines-threatened') twin.filter = buildThreatenedFilter(year);
+            if (layer.id === 'vff-lines-reopening') twin.filter = buildReopeningFilter(year);
+            // Opacité de repos (la copie peut être prise au milieu du fondu d'un changement d'époque).
+            twin.paint = { ...twin.paint, ...restingOpacity(layer.id) };
+            map.addLayer(twin, above);
+        }
+        map.addLayer(
+            clipLayer(CLIP_END_ID, () => null),
+            above,
+        );
+        map.on('click', LINE_LAYERS.map(twinId), (e) => onLineFeatureClick(e, 'right'));
+        map.on('click', twinId('vff-stations-points'), (e) => onStationClick(e, 'right'));
+        for (const id of [...LINE_LAYERS, 'vff-stations-points'].map(twinId)) {
+            map.on('mouseenter', id, () => (map.getCanvas().style.cursor = 'pointer'));
+            map.on('mouseleave', id, () => (map.getCanvas().style.cursor = ''));
+        }
+        map.on('zoomend', () => syncTwinStations());
+    }
+
+    // Calques facultatifs valables à toutes les époques (voies vertes...) : au-dessus du rideau quand il
+    // est là (sinon ils seraient coupés avec l'époque de gauche), sous les gares sans lui.
+    const freeLayerIds = () =>
+        [...GREENWAY_LAYER_IDS, ...SIGNALLING_LAYER_IDS, LEVEL_CROSSING_LAYER_ID].filter((id) =>
+            map.getLayer(id),
+        );
+
+    function relocateFreeLayers(on) {
+        if (!map.getLayer(CLIP_END_ID)) return;
+        const before = on ? overlayBefore() : 'vff-stations-points';
+        for (const id of freeLayerIds()) map.moveLayer(id, before);
+    }
+
+    // Le rideau suit sa position à l'image suivante.
+    $effect(() => {
+        curtain;
+        if (curtainOn) map?.triggerRepaint();
+    });
 
     // Bulle d'un tracé des vues par époque : nom, ce qui lui est arrivé, lien vers la fiche.
     function openViewPopup(kind, lngLat, props) {
@@ -1424,16 +1749,17 @@
     const levelCrossingAt = (point) => featureAt(point, [LEVEL_CROSSING_LAYER_ID]);
     // Gare sous le clic (point exact, comme le clic de la couche) : elle passe avant la signalisation.
     const stationAt = (point) => featureAt(point, ['vff-stations-points'], 0);
-    const signallingAt = (point) =>
-        featureAt(
-            point,
-            SIGNALLING_DASH_GROUPS.map((g) => g.id),
-            4,
-        );
+    const signallingAt = (point) => featureAt(point, SIGNALLING_BLOCK_LAYER_IDS, 4);
+    // Commande centralisée sous le clic (époques passées) : ajoutée à la bulle du cantonnement, ou seule sinon.
+    const controlAt = (point) => featureAt(point, [SIGNALLING_CONTROL_LAYER_ID], 4);
     /** Point ou tranche d'un calque facultatif sous le clic (prioritaire sur les tracés). */
     const greenwayAt = (point) => featureAt(point, [GREENWAY_LINE_LAYER_ID], 4);
     const overlayAt = (point) =>
-        accidentAt(point) ?? levelCrossingAt(point) ?? signallingAt(point) ?? greenwayAt(point);
+        accidentAt(point) ??
+        levelCrossingAt(point) ??
+        signallingAt(point) ??
+        controlAt(point) ??
+        greenwayAt(point);
 
     function openOverlayPopup(html, lineSlug, lngLat) {
         const href = lineSlug ? `/lines/${encodeURIComponent(lineSlug)}` : null;
@@ -1444,9 +1770,9 @@
     // calques facultatifs, de haut en bas : accidents, passages à niveau, signalisation, puis le
     // réseau ; le fond OpenRailwayMap (image) reste sous le réseau.
     function overlayBefore() {
-        return [ACCIDENT_AREA_LAYER_ID, ...ROUTE_LAYERS, 'vff-stations-points'].find((id) =>
-            map.getLayer(id),
-        );
+        // Avec le rideau : au-dessus des deux époques (sous les accidents et l'itinéraire).
+        const top = curtainOn ? [] : ['vff-stations-points'];
+        return [ACCIDENT_AREA_LAYER_ID, ...ROUTE_LAYERS, ...top].find((id) => map.getLayer(id));
     }
 
     function applyLevelCrossings(on) {
@@ -1505,19 +1831,28 @@
             for (const layer of signallingLayers()) map.addLayer(layer, before);
             map.on('click', (e) => {
                 if (accidentAt(e.point) || levelCrossingAt(e.point) || stationAt(e.point)) return;
-                const f = signallingAt(e.point);
+                const control = controlAt(e.point);
+                const f = signallingAt(e.point) ?? control;
                 if (!f) return;
                 const { t, language } = get(i18n);
                 openOverlayPopup(
-                    (link) => signallingPopupHtml(f.properties, t, language, link),
+                    (link) =>
+                        signallingPopupHtml(
+                            f.properties,
+                            t,
+                            language,
+                            link,
+                            control?.properties ?? null,
+                        ),
                     f.properties.line_slug,
                     e.lngLat,
                 );
             });
-            for (const g of SIGNALLING_DASH_GROUPS) {
-                map.on('mouseenter', g.id, () => (map.getCanvas().style.cursor = 'pointer'));
-                map.on('mouseleave', g.id, () => (map.getCanvas().style.cursor = ''));
+            for (const id of [...SIGNALLING_BLOCK_LAYER_IDS, SIGNALLING_CONTROL_LAYER_ID]) {
+                map.on('mouseenter', id, () => (map.getCanvas().style.cursor = 'pointer'));
+                map.on('mouseleave', id, () => (map.getCanvas().style.cursor = ''));
             }
+            if (mode === 'signalling') applyColoringLabels(mode);
         }
         for (const id of SIGNALLING_LAYER_IDS) setVisibility(id, on);
         const dim = !on ? 1 : year === currentEra ? NETWORK_DIM : NETWORK_DIM_HISTORY;
@@ -1548,7 +1883,12 @@
             );
             for (const layer of greenwayLayers()) map.addLayer(layer, before ?? overlayBefore());
             map.on('click', (e) => {
-                if (accidentAt(e.point) || levelCrossingAt(e.point) || signallingAt(e.point))
+                if (
+                    accidentAt(e.point) ||
+                    levelCrossingAt(e.point) ||
+                    signallingAt(e.point) ||
+                    controlAt(e.point)
+                )
                     return;
                 if (stationAt(e.point)) return;
                 const f = greenwayAt(e.point);
@@ -1700,7 +2040,7 @@
                     'text-size': ['case', ['==', ['get', 'kind'], 'end'], 14, 13],
                     'text-offset': [0, 1.2],
                     'text-anchor': 'top',
-                    'text-font': ['Noto Sans Bold'],
+                    'text-font': boldLabelFont(map.getStyle().glyphs),
                 },
                 paint: {
                     'text-color': '#111827',
@@ -1789,6 +2129,19 @@
 </div>
 
 <style>
+    /* Repère du lieu interrogé (« Qu'y avait-il ici ? ») : anneau orange cerné de blanc, lisible sur tout fond. */
+    :global(.place-pin) {
+        width: 22px;
+        height: 22px;
+        box-sizing: border-box;
+        border: 4px solid var(--vff-accent, #ff6500);
+        border-radius: 50%;
+        background-color: transparent;
+        box-shadow:
+            0 0 0 2px #fff,
+            0 0 0 3px rgb(0 0 0 / 45%);
+        pointer-events: none;
+    }
     /* Le cadre (bordure, coins) est posé par la page : la carte remplit simplement sa place. */
     .rail-map-wrapper {
         position: relative;

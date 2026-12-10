@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Enums\SegmentStatus;
+
 /**
  * Continuité des portions d'une ligne le long de son tracé, d'une ère à l'autre
  * (cf. vff:build-era-segments). Calculs purs, sans base de données.
@@ -302,6 +304,27 @@ class EraContinuity
     }
 
     /**
+     * Ère courante : un tronçon que SNCF Réseau ne dit plus exploité (neutralisé, fermé, déclassé
+     * non vendu, retranché…) est hors service même si la BD TOPO de l'IGN y voit une voie
+     * « En service » : SNCF Réseau est l'exploitant, la BD TOPO décrit la voie posée (décision du
+     * 10/12/2026, troncons-surs.md). Exceptions, où l'IGN qui voit la voie en service dit vrai : une
+     * voie passée à un autre gestionnaire (« Déclassée vendue », ex. RER A et B à la RATP ;
+     * « Transférée en voie de service »), et une ligne où roule un train touristique dont la portion
+     * n'est pas localisée ($touristTrain : les trains touristiques gardent leur règle ; localisé, il
+     * la garde par l'état patrimonial de sa portion, que le statut SNCF ne remplace jamais).
+     */
+    public static function sncfClosesToday(string $libelle, bool $ignInService, bool $touristTrain = false): bool
+    {
+        if (SegmentStatus::fromSncfLibelle($libelle)->isActive()) {
+            return false;
+        }
+        $s = mb_strtolower($libelle);
+        $handedOver = (str_contains($s, 'vendue') && ! str_contains($s, 'non vendue')) || str_contains($s, 'transf');
+
+        return ! ($ignInService && ($handedOver || $touristTrain));
+    }
+
+    /**
      * Une fermeture « toute la ligne » sans réouverture, alors qu'une partie de la ligne est
      * exploitée aujourd'hui, est contredite là où la portion vit encore ; elle reste valable
      * pour une portion fermée ou disparue aujourd'hui.
@@ -314,18 +337,22 @@ class EraContinuity
     /**
      * Ouverture d'un raccordement jamais daté, d'après les lignes qu'il relie : pour chaque
      * extrémité libre, [ligne touchée, date de cette ligne à cet endroit (Y-m-d) ou null,
-     * ligne à grande vitesse ?]. Seulement s'il dessert une LGV (sinon null : entre deux
-     * lignes classiques, la plus récente n'est qu'une borne souvent fausse de décennies).
-     * Une ligne touchée par plusieurs extrémités compte pour sa date la plus ancienne (elle
-     * existait là dès cette date) ; le raccordement ne peut pas être plus ancien que la plus
-     * récente des lignes reliées (borne inférieure, confiance basse). Il faut au moins deux
+     * ligne à grande vitesse ?]. Une ligne touchée par plusieurs extrémités compte pour sa
+     * date la plus ancienne (elle existait là dès cette date) ; le raccordement ne peut pas
+     * être plus ancien que la plus récente des lignes reliées : il ouvre AU PLUS TÔT avec
+     * elle (borne inférieure DÉDUITE, jamais une date sourcée). Il faut au moins deux
      * extrémités, toutes datées (sinon null : on ne sait pas ce qu'il relie).
+     *
+     * $namedJunction : ouvrage nommé « Raccordement… » (décision du 10/12/2026, 177 lignes
+     * présentes seulement sur la carte actuelle). Une autre courte section n'est datée ainsi
+     * que si elle dessert une LGV : entre deux lignes classiques, la plus récente n'est qu'une
+     * borne souvent fausse de décennies (tunnels urbains comme le RER D).
      *
      * @param  list<array{0: ?int, 1: ?string, 2?: bool}>  $ends
      */
-    public static function junctionOpening(array $ends): ?string
+    public static function junctionOpening(array $ends, bool $namedJunction = false): ?string
     {
-        if (count($ends) < 2 || ! array_filter($ends, fn ($e) => $e[2] ?? false)) {
+        if (count($ends) < 2 || (! $namedJunction && ! array_filter($ends, fn ($e) => $e[2] ?? false))) {
             return null;
         }
         $byLine = [];

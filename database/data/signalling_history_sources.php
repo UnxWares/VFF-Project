@@ -120,6 +120,13 @@ return [
             ['publisher' => 'EPSF', 'title' => 'Extrait de décision : Autorisation de mise en exploitation commerciale de la ligne à grande vitesse Sud Europe Atlantique Tours-Bordeaux', 'url' => 'https://www.securite-ferroviaire.fr/sites/default/files/bulletins/pdf/2023-03/extrait_de_decision_751.pdf', 'published' => '2017-06-16', 'official' => true],
         ],
     ],
+    // 834000 « Ligne des Angles à Lattes » (code SNCF unique) : PK 0 à 27,890 = branche de la LGV Méditerranée vers Nîmes (TVM 430,
+    // 2001 ; la gare de Nîmes-Pont du Gard est au PK 26,964, jeu « liste-des-quais »), PK 27,890 à 86,388 = contournement
+    // de Nîmes et Montpellier (CNM, 2017), que visent les trois faits ci-dessous. Le jeu SNCF « mode-de-cantonnement-des-lignes »
+    // (TVM 430 puis ETCS 1) et l'EPSF (décision n° 787 : BAL et KVB ; rapport d'activité 2018 et décision sur le raccordement de Redessan : ETCS 1 en superposition) ne se
+    // contredisent donc pas : ils décrivent deux sections de la même ligne. Reste une lacune du jeu SNCF, qui ne donne qu'un
+    // libellé par tranche : sur le CNM il n'écrit que l'ETCS 1, sans le BAL ni le KVB sous-jacents (documentés ici, non remontés
+    // dans `line_signalling`).
     [
         'line' => '834000', 'system' => 'BAL', 'date' => '2017-12', 'scope' => 'section',
         'from' => 'Nîmes-Pont du Gard', 'to' => 'Montpellier Sud-de-France',
@@ -203,6 +210,15 @@ return [
             ['publisher' => 'Wikipédia', 'title' => 'LGV Sud-Est', 'url' => 'https://fr.wikipedia.org/wiki/LGV_Sud-Est'],
             ['publisher' => 'SNCF', 'title' => 'Bilan LOTI de la LGV d\'interconnexion en Île-de-France', 'url' => 'https://www.igedd.developpement-durable.gouv.fr/IMG/pdf/Lgv_InterConnex_IDF_cle0fa1af.pdf', 'published' => '2005-12', 'official' => true],
             ['publisher' => 'EPSF', 'title' => 'Rapport annuel 2020', 'url' => 'https://www.era.europa.eu/sites/default/files/reports/NSA%20Annual%20Report%202020%20France%20FR.pdf', 'published' => '2021', 'official' => true],
+        ],
+    ],
+    [
+        'line' => '752330', 'system' => 'TVM', 'date' => '1981-09-27', 'scope' => 'section',
+        'from' => 'Montanay', 'to' => 'Sathonay',
+        'summary' => 'Fin de la première mise en service de la LGV Sud-Est : de la bifurcation de Montanay à Sathonay-Camp (Lyon-Saint-Clair), dernier tronçon de la section de Saint-Florentin à Sathonay, en TVM.',
+        'sources' => [
+            ['publisher' => 'Wikipédia', 'title' => 'LGV Sud-Est', 'url' => 'https://fr.wikipedia.org/wiki/LGV_Sud-Est'],
+            ['publisher' => 'SNCF', 'title' => 'Bilan LOTI de la LGV d\'interconnexion en Île-de-France', 'url' => 'https://www.igedd.developpement-durable.gouv.fr/IMG/pdf/Lgv_InterConnex_IDF_cle0fa1af.pdf', 'published' => '2005-12', 'official' => true],
         ],
     ],
     [
@@ -317,6 +333,40 @@ return [
         'sources' => [
             ['publisher' => 'SYSTRA', 'title' => 'Mission accomplished for SYSTRA in Normandy, France', 'url' => 'https://www.systra.com/en/news/mission-accomplished-for-systra-in-normandy-france/', 'published' => '2021-04-13'],
             ['publisher' => 'Tendance Ouest', 'title' => 'Normandie : après le fret, la ligne Serqueux-Gisors ouverte au public le 29 mars', 'url' => 'https://www.tendanceouest.com/actualite-379648-normandie-apres-le-fret-la-ligne-serqueux-gisors-ouverte-au-public-le-29-mars.html', 'published' => '2021-03-20'],
+        ],
+    ],
+    [
+        'line' => '430000', 'system' => 'BAPR', 'date' => '2009-12', 'scope' => 'section',
+        'from' => 'Alençon', 'to' => 'Le Mans', 'replaces' => 'BM',
+        'summary' => 'Réseau ferré de France met en service un block automatique à permissivité restreinte entre Alençon et Le Mans, à la place du système manuel (16 nouveaux signaux, 13 M€ avec la section de Tours).',
+        'sources' => [
+            ['publisher' => 'Réseau ferré de France', 'title' => 'Lignes Caen - Alençon - Le Mans / Le Mans - Tours : mise en service d\'une nouvelle signalisation automatique de type BAPR (communiqué de presse)', 'url' => 'https://web.archive.org/web/20150924091635/http://www.rff.fr/IMG/pdf/20100710_BAPR_Alencon_-Le_Mans-Tours.pdf', 'published' => '2010-07', 'official' => true],
+        ],
+    ],
+    [
+        'line' => '561000', 'system' => 'BAPR', 'date' => '2010-06-13', 'scope' => 'section',
+        'from' => 'Arnage', 'to' => 'La Membrolle-sur-Choisille', 'replaces' => 'BM',
+        'summary' => 'Le block automatique à permissivité restreinte, à compteurs d\'essieux, remplace le block manuel entre Arnage et La Membrolle-sur-Choisille (juin 2010 selon RFF, le 13 selon l\'article).',
+        'sources' => [
+            ['publisher' => 'Réseau ferré de France', 'title' => 'Lignes Caen - Alençon - Le Mans / Le Mans - Tours : mise en service d\'une nouvelle signalisation automatique de type BAPR (communiqué de presse)', 'url' => 'https://web.archive.org/web/20150924091635/http://www.rff.fr/IMG/pdf/20100710_BAPR_Alencon_-Le_Mans-Tours.pdf', 'published' => '2010-07', 'official' => true],
+            ['publisher' => 'Wikipédia', 'title' => 'Ligne de Tours au Mans', 'url' => 'https://fr.wikipedia.org/wiki/Ligne_de_Tours_au_Mans'],
+        ],
+    ],
+    [
+        'line' => '311000', 'system' => 'BAL', 'date' => '2010-12-13', 'scope' => 'section',
+        'from' => 'Rang-du-Fliers', 'to' => 'Boulogne-Ville',
+        'summary' => 'Mise en service de la ligne modernisée et électrifiée de Boulogne à Rang-du-Fliers : block automatique lumineux (à partir d\'Hesdigneul) et poste informatique d\'Étaples télécommandant Rang-du-Fliers.',
+        'sources' => [
+            ['publisher' => 'Réseau ferré de France', 'title' => 'Modernisation de la ligne Boulogne - Rang-du-Fliers, chroniques d\'un projet (plaquette, novembre 2010)', 'url' => 'https://web.archive.org/web/20150924092332/http://www.rff.fr/IMG/pdf/RFF-collector-pages-DEF_pour_BAT_1_.pdf', 'published' => '2010-11', 'official' => true],
+            ['publisher' => 'SNCF Réseau', 'title' => 'Mode de cantonnement des lignes (données ouvertes)', 'url' => 'https://www.data.gouv.fr/datasets/mode-de-cantonnement-des-lignes', 'published' => '2022-03', 'official' => true],
+        ],
+    ],
+    [
+        'line' => '527000', 'system' => 'BAPR', 'date' => '2021-03-29', 'scope' => 'whole_line', 'replaces' => 'CT',
+        'summary' => 'Fin de la modernisation de Clisson - Cholet : la nouvelle signalisation, un block automatique à permissivité restreinte, remplace le cantonnement téléphonique (installation les 27 et 28 mars 2021).',
+        'sources' => [
+            ['publisher' => 'Région des Pays de la Loire', 'title' => 'Inauguration de la ligne modernisée Clisson - Cholet (dossier de presse)', 'url' => 'https://www.paysdelaloire.fr/sites/default/files/2019-12/dp_19-04-12_transport-inauguration-ligne-modernisee-clisson-cholet.pdf', 'published' => '2019-04-12', 'official' => true],
+            ['publisher' => 'Breizh-info', 'title' => 'Transport ferroviaire en Bretagne : les lignes Dol-Dinan et Nantes-Cholet musclées', 'url' => 'https://www.breizh-info.com/2021/03/26/161258/transport-ferroviaire-en-bretagne-les-lignes-dol-dinan-et-nantes-cholet-musclees/', 'published' => '2021-03-26'],
         ],
     ],
 ];

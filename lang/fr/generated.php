@@ -24,6 +24,7 @@ return [
         'served_today' => 'Desservie aujourd\'hui (horaires publiés, correction sourcée)',
         'not_served_today' => 'Plus desservie aujourd\'hui (correction sourcée)',
         'tourist_today' => 'Desservie aujourd\'hui par un train touristique seulement (correction sourcée)',
+        'freight_today' => 'Desservie aujourd\'hui par le fret seulement (correction sourcée)',
         'heritage_no_freight' => 'Ligne seulement touristique à cette époque : plus de fret',
         'undated' => 'Fermeture non datée',
         'undated_passenger' => 'Fermeture aux voyageurs non datée',
@@ -31,6 +32,9 @@ return [
         'undated_before' => 'Fermeture non datée (avant :year)',
         'undated_after' => 'Fermeture non datée (après :year)',
         'closure_decade' => 'Fermeture dans les années :decade',
+        // Ouverture encadrée par une correction sourcée (StationTimeline::boundedOpeningNote)
+        'opening_range' => 'Date d\'ouverture inconnue (entre :from et :to)',
+        'opening_not_before' => 'Date d\'ouverture inconnue (pas avant :year)',
         // station_events.note (dates déduites des lignes et des tracés)
         'line_opening' => 'Ouverture de la :line',
         'trace_opening' => 'Ouverture du tracé desservant la gare',
@@ -230,6 +234,7 @@ return [
         'label_item' => ':label (:item)',
         'note_item' => 'd’après Wikidata, pour cette partie de la ligne seulement',
         'note_sncf_today' => 'aujourd’hui, d’après SNCF Réseau (vitesse nominale)',
+        'note_sncf_tracks' => 'aujourd’hui, d’après SNCF Réseau (régime d’exploitation)',
         'note_sncf_era' => 'en :year, d’après SNCF Réseau (vitesse nominale)',
         'note_sncf_today_part' => 'aujourd’hui, sur :km km de la ligne seulement, d’après SNCF Réseau',
         'note_sncf_era_part' => 'en :year, sur :km km de la ligne seulement, d’après SNCF Réseau',

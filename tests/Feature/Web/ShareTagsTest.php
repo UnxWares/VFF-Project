@@ -145,8 +145,8 @@ class ShareTagsTest extends TestCase
         $this->assertSame('website', $this->meta($doc, 'og:type'));
         $this->assertSame('en_GB', $this->meta($doc, 'og:locale'));
         $this->assertSame('French Railway Lines', $this->meta($doc, 'og:site_name'));
-        $this->assertSame(url('/share/accueil-1200x630.jpg'), $this->meta($doc, 'og:image'));
-        $this->assertSame(url('/share/accueil-1200x630.jpg'), $this->meta($doc, 'twitter:image'));
+        $this->assertSame(url('/share/accueil-reseau-1200x630.jpg'), $this->meta($doc, 'og:image'));
+        $this->assertSame(url('/share/accueil-reseau-1200x630.jpg'), $this->meta($doc, 'twitter:image'));
         $this->assertSame('summary_large_image', $this->meta($doc, 'twitter:card'));
         $this->assertSame(__('home.share_image_alt'), $this->meta($doc, 'og:image:alt'));
         $this->assertSame('VFF - French Railway Lines', $doc->querySelector('head title')->textContent);
@@ -217,5 +217,19 @@ class ShareTagsTest extends TestCase
         $this->assertSame(1, $doc->querySelectorAll('head meta[name="description"]')->length);
         $this->assertStringNotContainsString('data-vff-seo', (string) $response->getContent());
         $this->assertNull($this->meta($doc, 'og:title'));
+    }
+
+    public function test_share_urls_ignore_the_host_header(): void
+    {
+        config(['app.url' => 'https://vff.example']);
+        Line::factory()->create(['slug' => 'rfn-610000', 'code' => '610000', 'name' => 'Ligne de test']);
+
+        foreach (['/', '/lines/rfn-610000'] as $path) {
+            $response = $this->withServerVariables(['HTTP_HOST' => 'evil.test'])->get($path)->assertOk();
+            $doc = $this->document($response);
+            $this->assertStringStartsWith('https://vff.example', (string) $this->meta($doc, 'og:url'), $path);
+            $this->assertStringStartsWith('https://vff.example', (string) $doc->querySelector('head link[rel="canonical"]')?->getAttribute('href'), $path);
+            $this->assertStringNotContainsString('evil.test', (string) $response->getContent(), $path);
+        }
     }
 }

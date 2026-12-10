@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Services\StationCorrections;
 use App\Services\StationLineCoverage;
+use App\Services\StationServiceBounds;
 use App\Services\StationTimeline;
 use App\Support\GeneratedText;
 use Illuminate\Console\Command;
@@ -63,6 +64,19 @@ use Symfony\Component\Process\Process;
  *    « fermée » à la seule ère de sa fermeture, puis retirée des ères
  *    suivantes (debout, démolie ou réutilisée) jusqu'à une réouverture ; elle
  *    reste dans la section des gares et dans la liste des gares de sa ligne.
+ * 7. Règles facultatives de l'audit des gares (--rules=g3,g6,g7, ou clé
+ *    stations.era_rules de config/stations.php ; désactivées par défaut) :
+ *    G3 (boundOpeningsByMap) borne une ouverture DÉDUITE des lignes par la
+ *    première ère où la carte montre la gare desservie, et retire les ères
+ *    « fermée » qui la précèdent ; G6 (resolveClosures) date la fermeture
+ *    d'une gare fermée sans date par la fin des voyageurs de ses lignes,
+ *    seulement si chaque fin est rattachée à la section de la gare par PK
+ *    (StationTimeline::openingBoundedByMap, closureFromLinePassengerEnds) ;
+ *    G7 (closedByAttendance) ferme aux ères postérieures à 2014 une gare à code
+ *    UIC dont la fermeture n'est pas datée et qui est absente de la série
+ *    nationale de fréquentation SNCF 2015-2024 (aucun voyageur depuis 2015) :
+ *    elle n'est plus « active incertaine » à l'ère 2020, sa fermeture est
+ *    datée « avant 2015 » (intervalle).
  *
  * --parallel=N : les dates déduites sont calculées une fois, puis chaque ère
  * (station_eras + line_stops) est traitée par un processus enfant
@@ -75,7 +89,8 @@ class BuildStationEras extends Command
         {--no-stops : Ne reconstruit pas line_stops}
         {--parallel=1 : Processus parallèles, une ère par processus (4 au plus conseillé)}
         {--today= : Date du jour (AAAA-MM-JJ) de l\'ère courante, défaut : aujourd\'hui}
-        {--skip-infer : (interne) dates déduites déjà recalculées par le processus parent}';
+        {--skip-infer : (interne) dates déduites déjà recalculées par le processus parent}
+        {--rules= : Règles facultatives de l\'audit des gares, séparées par des virgules (g3, g6, g7 ; none : aucune), défaut : stations.era_rules}';
 
     protected $description = 'Gares par décennie (station_eras) + statut plafonné par l\'état des lignes de l\'ère + line_stops';
 
@@ -85,6 +100,12 @@ class BuildStationEras extends Command
     public function handle(): int
     {
         ini_set('memory_limit', '1G');
+        $unknown = array_diff($this->requestedRules(), StationTimeline::ERA_RULES);
+        if ($unknown !== []) {
+            $this->error('Règle inconnue : '.implode(', ', $unknown).' (règles : '.implode(', ', StationTimeline::ERA_RULES).', ou none)');
+
+            return self::FAILURE;
+        }
         $corrections = app(StationCorrections::class);
         if (! $this->option('skip-infer')) {
             // Corrections sourcées (database/data/gares_corrections.php), réappliquées à chaque passage.
@@ -136,9 +157,14 @@ class BuildStationEras extends Command
         $evidence = $this->currentEvidence();
         $tourist = DB::table('line_segments')->exists() ? (new StationLineCoverage)->touristStations() : [];
         $todayStatus = [];
+        // Ouvertures encadrées (bornes « après » et « avant » d'une correction sourcée) : ères incertaines entre les bornes.
+        $openingBounds = [];
         // Indices pour la chronologie (canonicalEvents) : fret seul aujourd'hui, gare desservie selon gares-de-voyageurs.
         $hints = [];
         foreach ($stations as $sid => $s) {
+            if (($bounds = StationTimeline::openingBounds($events[$sid] ?? [])) !== null) {
+                $openingBounds[$sid] = $bounds;
+            }
             $hints[$sid] = ['freight_today' => ($s->source_status ?? $s->status) === StationTimeline::FREIGHT || ($evidence[$sid]['sncf_freight'] ?? false),
                 'served_seen' => ($evidence[$sid]['voyageurs'] ?? false) ? ($evidence[$sid]['voyageurs_seen'] ?? null) : null];
             $todayStatus[$sid] = isset($forcedCurrent[$sid])
@@ -154,6 +180,9 @@ class BuildStationEras extends Command
             ->whereExists(fn ($q) => $q->from('station_events as e')->whereColumn('e.station_id', 's.id')->where('e.is_inferred', false)
                 ->whereIn('e.type', ['closure', 'closure_passenger', 'demolition']))
             ->pluck('s.id')->all()), true);
+
+        // Règle G7 : gares à code UIC absentes de la série de fréquentation SNCF (voir StationTimeline::closedByAttendance).
+        $unattended = in_array(StationTimeline::RULE_NO_ATTENDANCE, $this->requestedRules(), true) ? $this->unattendedStations() : [];
 
         $summary = [];
         // Desserte par les lignes : logique partagée avec vff:check-consistency (même plafond R2).
@@ -234,6 +263,12 @@ class BuildStationEras extends Command
                     default => null,
                 };
                 $undatedNote = $era->is_current ? null : StationTimeline::unconfirmedNote($evs, $eraYears, (int) $era->year, $status, $todayHint);
+                // G7 : sans voyageur dans la série SNCF 2015-2024, la gare n'est plus « incertaine » après 2014 : fermée.
+                $byAttendance = $undatedNote !== null
+                    ? StationTimeline::closedByAttendance((int) $era->year, (bool) $era->is_current, $status, $todayHint, isset($unattended[$sid])) : null;
+                if ($byAttendance !== null) {
+                    [$status, $uncertain, $undatedNote, $note] = [$byAttendance, false, null, StationTimeline::NOTE_NO_ATTENDANCE];
+                }
                 if ($undatedNote !== null) {
                     $uncertain = true;
                 }
@@ -242,7 +277,14 @@ class BuildStationEras extends Command
                 if (StationTimeline::heritageLineEndsFreight($status, $heritageLines, $uncertain, (bool) $era->is_current)) {
                     [$status, $uncertain, $undatedNote, $note] = [StationTimeline::CLOSED, false, null, StationTimeline::NOTE_HERITAGE_NO_FREIGHT];
                 }
+                // Ouverture encadrée : avant la borne haute, l'existence de la gare n'est pas affirmée (incertaine).
+                $openingNote = $status === StationTimeline::CLOSED ? null
+                    : StationTimeline::boundedOpeningNote($openingBounds[$sid] ?? null, (int) $era->year, $status, (bool) $era->is_current);
+                if ($openingNote !== null) {
+                    $uncertain = true;
+                }
                 $entries[$sid] = ['status' => $status, 'note' => $note, 'uncertain' => $uncertain, 'undated_note' => $undatedNote,
+                    'opening_note' => $openingNote,
                     // Aucune ouverture propre : l'existence de la gare n'est déduite que de ses lignes.
                     'tourist' => $isTourist, 'attested' => $attested,
                     'inferred_only' => ! collect($evs)->contains(fn ($e) => $e['type'] === 'opening' && ! ($e['inferred'] ?? false)),
@@ -286,6 +328,9 @@ class BuildStationEras extends Command
                 if (! $era->is_current && ($x['undated_note'] ?? null) !== null) {
                     $note = trim(($note ? $note.' · ' : '').$x['undated_note']);
                 }
+                if (($x['opening_note'] ?? null) !== null) {
+                    $note = trim(($note ? $note.' · ' : '').$x['opening_note']);
+                }
                 $rows[] = ['station_id' => $sid, 'era_id' => $era->id, 'status' => $x['status'], 'uncertain' => $x['uncertain'],
                     'note' => $note, 'created_at' => now(), 'updated_at' => now()];
             }
@@ -326,13 +371,117 @@ class BuildStationEras extends Command
             if ($stops !== null) {
                 $this->info("line_stops : {$stops} arrêts");
             }
-            $this->resolveClosures();
-            $this->alignErasWithClosure();
-            $this->reconcileServiceYears();
-            $this->keepClosedOnlyAtClosingEra();
+            $this->finish();
         }
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Étapes qui relisent toutes les ères, une fois celles-ci écrites (processus parent seulement) : date de
+     * fermeture retenue (avec G6), frise alignée sur cette date, ouverture bornée par la carte (G3), années de
+     * desserte des lignes, gare fermée montrée à la seule ère de sa fermeture.
+     */
+    private function finish(): void
+    {
+        $rules = $this->requestedRules();
+        if ($rules !== []) {
+            $this->line('Règles facultatives de l\'audit des gares : '.implode(', ', $rules));
+        }
+        $this->resolveClosures(in_array(StationTimeline::RULE_CLOSURE_BY_LINE, $rules, true),
+            in_array(StationTimeline::RULE_NO_ATTENDANCE, $rules, true) ? $this->unattendedStations() : []);
+        $this->alignErasWithClosure();
+        if (in_array(StationTimeline::RULE_OPENING_BY_MAP, $rules, true)) {
+            $this->boundOpeningsByMap();
+        }
+        $this->reconcileServiceYears();
+        $this->keepClosedOnlyAtClosingEra();
+    }
+
+    /**
+     * Règles facultatives demandées : --rules= (« none » : aucune), sinon la clé stations.era_rules.
+     *
+     * @return list<string>
+     */
+    private function requestedRules(): array
+    {
+        $option = $this->option('rules');
+        $raw = is_string($option) && $option !== '' ? explode(',', $option) : (array) config('stations.era_rules', []);
+        $rules = array_map(fn ($r) => strtolower(trim((string) $r)), $raw);
+
+        return array_values(array_unique(array_filter($rules, fn (string $r) => $r !== '' && $r !== 'none')));
+    }
+
+    /**
+     * Règle G3 (StationTimeline::openingBoundedByMap) : une ouverture DÉDUITE des lignes (provenance
+     * inferred:…), antérieure d'au moins une ère à la première ère où la carte montre la gare desservie,
+     * devient l'intervalle « entre l'année de la ligne et cette ère » (précision range, provenance
+     * opened_after = l'année qui précède la borne basse, opened_rule = g3). Les ères qui précèdent la première
+     * ère desservie (« fermée » faute de ligne en service : Balsièges-Bourg en 1890 et 1900, ligne datée de
+     * 1884) sont retirées avec leurs arrêts de ligne : la gare n'y était pas encore ouverte, ou la carte n'en
+     * sait rien. Jamais pour une date sourcée (Wikidata, article, correction), une gare rouverte, un point
+     * qui n'est pas une gare, un trou de carte de plus de trois ères ni une gare dont une fin de service tombe
+     * avant la première ère desservie. Rejouable : vff:build-station-eras repart de la date déduite (inferEvents).
+     */
+    private function boundOpeningsByMap(): void
+    {
+        $current = DB::table('eras')->where('is_current', true)->value('year');
+        if ($current === null) {
+            return;
+        }
+        $eraYears = DB::table('eras')->where('is_current', false)->pluck('year')->map(fn ($y) => (int) $y)->all();
+        $today = $this->today();
+        $eras = [];
+        foreach (DB::table('station_eras as se')->join('eras as e', 'e.id', '=', 'se.era_id')
+            ->join('stations as s', 's.id', '=', 'se.station_id')
+            ->where('s.provenance->opened_at', 'like', 'inferred:%')
+            ->get(['se.station_id', 'e.year', 'se.status']) as $r) {
+            $eras[(int) $r->station_id][(int) $r->year] = (string) $r->status;
+        }
+        $rows = [];
+        foreach (DB::select(<<<'SQL'
+            SELECT s.id, s.opened_at::text AS opened_at,
+                   (SELECT MIN(x.event_date)::text FROM station_events x WHERE x.station_id = s.id
+                    AND x.type IN ('closure', 'closure_passenger', 'demolition') AND x.date_precision IN ('day', 'month', 'year')) AS first_end
+            FROM stations s
+            WHERE s.opened_at IS NOT NULL AND s.opened_precision IN ('day', 'month', 'year')
+              AND s.provenance->>'opened_at' LIKE 'inferred:%' AND s.provenance->>'kind' IS NULL
+              AND NOT EXISTS (SELECT 1 FROM station_events r WHERE r.station_id = s.id AND r.type = 'reopening')
+        SQL) as $s) {
+            $b = StationTimeline::openingBoundedByMap((string) $s->opened_at, $eras[(int) $s->id] ?? [], $eraYears, (int) $current, $today,
+                $s->first_end);
+            if ($b !== null) {
+                $rows[] = [(int) $s->id, $b['date'], (int) $b['first_open'], json_encode(['opened_after' => $b['after'], 'opened_rule' => StationTimeline::RULE_OPENING_BY_MAP])];
+            }
+        }
+        [$eraRows, $stops] = DB::transaction(function () use ($rows): array {
+            $eraRows = 0;
+            $stops = 0;
+            foreach (array_chunk($rows, 500) as $chunk) {
+                $values = implode(', ', array_fill(0, count($chunk), '(?::bigint, ?::date, ?::int, ?::jsonb)'));
+                $bindings = array_merge(...$chunk);
+                DB::update(<<<SQL
+                    UPDATE stations s SET opened_at = v.d, opened_precision = 'range', provenance = COALESCE(s.provenance, '{}'::jsonb) || v.prov
+                    FROM (VALUES {$values}) AS v(id, d, first_open, prov)
+                    WHERE s.id = v.id
+                SQL, $bindings);
+                $stops += DB::affectingStatement(<<<SQL
+                    DELETE FROM line_stops ls USING eras e, (VALUES {$values}) AS v(id, d, first_open, prov)
+                    WHERE ls.station_id = v.id AND e.id = ls.era_id AND e.year < v.first_open
+                SQL, $bindings);
+                $eraRows += DB::affectingStatement(<<<SQL
+                    DELETE FROM station_eras se USING eras e, (VALUES {$values}) AS v(id, d, first_open, prov)
+                    WHERE se.station_id = v.id AND e.id = se.era_id AND e.year < v.first_open
+                SQL, $bindings);
+            }
+            if ($stops > 0) {
+                $this->renumberLineStops();
+            }
+
+            return [$eraRows, $stops];
+        });
+        $this->info(sprintf('G3, ouverture déduite bornée par la carte : %d gares, %d couples gare × ère « fermée » avant la première ère desservie retirés, %d arrêts de ligne avec',
+            count($rows), $eraRows, $stops));
     }
 
     /**
@@ -354,7 +503,9 @@ class BuildStationEras extends Command
         while ($queue !== [] || $running !== []) {
             while ($queue !== [] && count($running) < $parallel) {
                 $year = array_shift($queue);
-                $cmd = [PHP_BINARY, base_path('artisan'), 'vff:build-station-eras', "--era={$year}", '--skip-infer', '--today='.$this->today()];
+                $rules = $this->requestedRules();
+                $cmd = [PHP_BINARY, base_path('artisan'), 'vff:build-station-eras', "--era={$year}", '--skip-infer', '--today='.$this->today(),
+                    '--rules='.($rules === [] ? 'none' : implode(',', $rules))];
                 if ($this->option('no-stops')) {
                     $cmd[] = '--no-stops';
                 }
@@ -397,10 +548,7 @@ class BuildStationEras extends Command
             $this->info("line_stops : {$stops} arrêts (toutes ères)");
         }
         if ($failed === []) {
-            $this->resolveClosures();
-            $this->alignErasWithClosure();
-            $this->reconcileServiceYears();
-            $this->keepClosedOnlyAtClosingEra();
+            $this->finish();
         }
 
         return $failed === [] ? self::SUCCESS : self::FAILURE;
@@ -410,16 +558,48 @@ class BuildStationEras extends Command
      * Ouverture corrigée (correction sourcée « add opening », StationCorrections) : c'est la date de la
      * fiche gare (stations.opened_at), pas celle de la source neutralisée que vff:consolidate-stations y
      * avait mise (Mâcon-Loché-TGV : Wikidata 19/09/1981, l'article de la gare et la LGV 27/09/1981).
+     * Ouverture encadrée (bornes « après » et « avant », StationTimeline::openingBounds) : précision range,
+     * opened_at = la borne haute, à défaut la première fermeture datée, à défaut aujourd'hui ; opened_after =
+     * la borne basse (absente sans elle). Jamais la date de la ligne que la correction a démontrée fausse.
      */
     private function applyCorrectedOpenings(): void
     {
         DB::statement(<<<'SQL'
             UPDATE stations s SET opened_at = e.event_date, opened_precision = e.date_precision,
-                   provenance = COALESCE(s.provenance, '{}'::jsonb) || jsonb_build_object('opened_at', 'correction')
+                   provenance = (COALESCE(s.provenance, '{}'::jsonb) - 'opened_after') || jsonb_build_object('opened_at', 'correction')
             FROM (SELECT DISTINCT ON (station_id) station_id, event_date, date_precision FROM station_events
-                  WHERE source = 'correction' AND type = 'opening' AND NOT is_inferred ORDER BY station_id, event_date) e
-            WHERE e.station_id = s.id AND (s.opened_at IS DISTINCT FROM e.event_date OR s.provenance->>'opened_at' IS DISTINCT FROM 'correction')
+                  WHERE source = 'correction' AND type = 'opening' AND NOT is_inferred AND date_precision NOT IN ('after', 'before')
+                  ORDER BY station_id, event_date) e
+            WHERE e.station_id = s.id AND (s.opened_at IS DISTINCT FROM e.event_date OR s.opened_precision IS DISTINCT FROM e.date_precision
+                  OR s.provenance->>'opened_at' IS DISTINCT FROM 'correction' OR jsonb_exists(s.provenance, 'opened_after'))
         SQL);
+
+        $events = [];
+        foreach (DB::table('station_events')->where('source', StationTimeline::CORRECTION)->where('is_inferred', false)
+            ->whereIn('type', ['opening', 'closure', 'closure_passenger', 'demolition'])
+            ->whereIn('station_id', DB::table('station_events')->select('station_id')->where('source', StationTimeline::CORRECTION)
+                ->where('type', 'opening')->whereIn('date_precision', [StationTimeline::AFTER, StationTimeline::BEFORE]))
+            ->get(['station_id', 'type', 'event_date', 'date_precision', 'source']) as $e) {
+            $events[(int) $e->station_id][] = ['type' => $e->type, 'date' => (string) $e->event_date, 'precision' => $e->date_precision,
+                'source' => $e->source, 'inferred' => false];
+        }
+        $today = $this->today();
+        foreach ($events as $sid => $list) {
+            $bounds = StationTimeline::openingBounds($list);
+            if ($bounds === null) {
+                continue; // une ouverture datée de la même gare l'emporte (requête ci-dessus)
+            }
+            // Sans borne haute : la gare était ouverte avant sa première fermeture datée, ou l'est aujourd'hui.
+            $ends = array_column(array_filter($list, fn (array $e): bool => $e['type'] !== 'opening'
+                && in_array($e['precision'], ['day', 'month', 'year'], true) && $e['date'] <= $today), 'date');
+            $upper = $bounds['before'] ?? ($ends === [] ? $today : min($ends));
+            DB::update(<<<'SQL'
+                UPDATE stations SET opened_at = ?::date, opened_precision = 'range',
+                       provenance = (COALESCE(provenance, '{}'::jsonb) - 'opened_after' - 'opened_rule')
+                           || jsonb_strip_nulls(jsonb_build_object('opened_at', 'correction', 'opened_after', ?::int))
+                WHERE id = ?
+            SQL, [$upper, $bounds['after'], $sid]);
+        }
     }
 
     /**
@@ -449,94 +629,19 @@ class BuildStationEras extends Command
     }
 
     /**
-     * Condition SQL « la date A tombe strictement avant la date B », jugée à la précision commune : au jour
-     * si les deux sont connues au jour, au mois si l'une ne l'est qu'au mois (septembre avant novembre), et
-     * jamais vraie autrement (année, intervalle, précision inconnue) : deux dates de la même année à l'année
-     * près ne disent pas laquelle précède l'autre. Les dates d'une précision au mois sont au premier du mois.
-     */
-    private static function strictlyBefore(string $a, string $aPrecision, string $b, string $bPrecision): string
-    {
-        return "({$a} IS NOT NULL AND {$b} IS NOT NULL AND CASE
-            WHEN {$aPrecision} = 'day' AND {$bPrecision} = 'day' THEN {$a} < {$b}
-            WHEN {$aPrecision} IN ('day', 'month') AND {$bPrecision} IN ('day', 'month')
-                THEN date_trunc('month', {$a}) < date_trunc('month', {$b})
-            ELSE FALSE END)";
-    }
-
-    /**
-     * « Ligne desservie de … à … » (station_lines.first_year / last_year) bornée par la vie de la gare,
-     * une fois ses dates retenues (resolveClosures) : une ligne ne dessert pas une gare avant son
-     * ouverture ni après sa fermeture. Une seule source de vérité pour la fiche gare (lignes
-     * desservies), la fiche ligne (dates des gares) et la carte : les arrêts (line_stops) hors de cette
-     * période sont retirés, avec les mêmes bornes que buildLineStops (contrôle qualité du 2026-10-20 :
-     * Briouze et Lonlay-le-Tesson « 434000 desservie de 1869 à 2006 », Lonlay fermée le 26/05/1991).
-     * Période vide (fin avant le début) : years_source = never_served, « jamais desservie par cette
-     * ligne » sur la fiche gare, absente de la liste des gares de la ligne (LineStations). Les deux années
-     * égales, les dates des événements de ligne (station_lines.first_event_date / last_event_date, posées par
-     * vff:attach-stations) et celles de la gare tranchent au jour ou au mois (strictlyBefore) ; une date
-     * de gare déduite des lignes (provenance inferred:…) ne tranche rien, une fermeture suivie d'une
-     * réouverture non plus. À l'année près, la période reste « 1857-1857 ».
-     * Contrôle : invariant stations.line_service_outside_station_life (DataInvariants).
+     * « Ligne desservie de … à … » bornée par la vie de la gare une fois ses dates retenues (resolveClosures) :
+     * voir StationServiceBounds. Contrôle : invariant stations.line_service_outside_station_life (DataInvariants).
      */
     private function reconcileServiceYears(): void
     {
-        $first = DB::affectingStatement(<<<'SQL'
-            UPDATE station_lines sl SET first_year = EXTRACT(YEAR FROM s.opened_at)::int, years_source = COALESCE(sl.years_source, 'station')
-            FROM stations s
-            WHERE s.id = sl.station_id AND s.opened_at IS NOT NULL
-              AND (sl.first_year IS NULL OR sl.first_year < EXTRACT(YEAR FROM s.opened_at))
-        SQL);
-        $last = DB::affectingStatement(<<<'SQL'
-            UPDATE station_lines sl SET last_year = EXTRACT(YEAR FROM s.closed_at)::int, years_source = COALESCE(sl.years_source, 'station')
-            FROM stations s
-            WHERE s.id = sl.station_id AND s.closed_at IS NOT NULL AND s.closed_at <= CURRENT_DATE
-              AND (sl.last_year IS NULL OR sl.last_year > EXTRACT(YEAR FROM s.closed_at))
-        SQL);
-        // Ligne fermée avant l'ouverture de la gare, ou gare fermée avant l'ouverture de la ligne (Lille-Europe,
-        // 1994, sur le tracé du tramway de Lille à Leers fermé en 1956) : la ligne ne l'a jamais desservie.
-        // La même année, les dates le montrent quand elles sont connues au jour ou au mois (La Fouillouse sur
-        // 4014 : section fermée le 26/09/1857, gare ouverte le 24/11/1857) ; voir strictlyBefore.
-        $lineClosedFirst = self::strictlyBefore('sl.last_event_date', 'sl.last_event_precision', 's.opened_at', 's.opened_precision');
-        $stationClosedFirst = self::strictlyBefore('s.closed_at', 's.closed_precision', 'sl.first_event_date', 'sl.first_event_precision');
-        $never = DB::affectingStatement(<<<SQL
-            UPDATE station_lines sl SET years_source = 'never_served'
-            FROM stations s
-            WHERE s.id = sl.station_id AND sl.years_source IS DISTINCT FROM 'never_served'
-              AND ((sl.last_year < sl.first_year
-                    AND ((s.opened_at IS NOT NULL AND sl.first_year = EXTRACT(YEAR FROM s.opened_at))
-                      OR (s.closed_at IS NOT NULL AND sl.last_year = EXTRACT(YEAR FROM s.closed_at))))
-                OR (s.opened_at IS NOT NULL AND COALESCE(s.provenance->>'opened_at', '') NOT LIKE 'inferred:%'
-                    AND {$lineClosedFirst})
-                OR (s.closed_at IS NOT NULL AND s.closed_at <= CURRENT_DATE AND COALESCE(s.provenance->>'closed_at', '') NOT LIKE 'inferred:%'
-                    AND NOT EXISTS (SELECT 1 FROM station_events r WHERE r.station_id = s.id AND r.type = 'reopening' AND r.event_date > s.closed_at)
-                    AND {$stationClosedFirst}))
-        SQL);
-        $stops = DB::affectingStatement(<<<'SQL'
-            DELETE FROM line_stops ls USING station_lines sl, eras e
-            WHERE sl.line_id = ls.line_id AND sl.station_id = ls.station_id AND e.id = ls.era_id
-              AND ((sl.last_year IS NOT NULL AND sl.last_year <= e.year)
-                   OR (sl.first_year IS NOT NULL AND sl.first_year > e.year AND NOT e.is_current))
-        SQL);
-        if ($stops > 0) {
-            $this->renumberLineStops();
-        }
-        $this->info("Années de desserte bornées par les dates des gares : {$first} débuts, {$last} fins, {$never} jamais desservies ; {$stops} arrêts hors période retirés");
+        $r = StationServiceBounds::reconcile();
+        $this->info("Années de desserte bornées par les dates des gares : {$r['first']} débuts, {$r['last']} fins, {$r['never']} jamais desservies ; {$r['stops']} arrêts hors période retirés");
     }
 
-    /**
-     * Arrêts restants renumérotés et extrémités recalculées, comme buildLineStops : sinon l'API exposait
-     * des positions à trous et une ligne sans gare d'extrémité quand l'arrêt retiré en était une.
-     */
+    /** Arrêts restants renumérotés et extrémités recalculées, comme buildLineStops. */
     private function renumberLineStops(): void
     {
-        DB::statement(<<<'SQL'
-            UPDATE line_stops ls SET position = r.position, is_terminal = r.is_terminal
-            FROM (SELECT id, ROW_NUMBER() OVER w - 1 AS position,
-                         COUNT(*) OVER (PARTITION BY line_id, era_id) > 1
-                         AND (ROW_NUMBER() OVER w = 1 OR ROW_NUMBER() OVER w = COUNT(*) OVER (PARTITION BY line_id, era_id)) AS is_terminal
-                  FROM line_stops WINDOW w AS (PARTITION BY line_id, era_id ORDER BY pk_m, station_id)) r
-            WHERE r.id = ls.id AND (ls.position IS DISTINCT FROM r.position OR ls.is_terminal IS DISTINCT FROM r.is_terminal)
-        SQL);
+        StationServiceBounds::renumberLineStops();
     }
 
     /**
@@ -600,13 +705,21 @@ class BuildStationEras extends Command
         $explicit = array_values(array_filter($evs, fn ($e) => ! $e['inferred']));
         // « Fermée après 1950 » (précision after) n'est pas une date : la fermeture
         // déduite des lignes reste utilisée à côté (la note d'incertitude s'en sert).
+        // « Ouverte après 1890 » (ouverture encadrée) est une borne sourcée : plus d'ouverture déduite.
         $has = fn (array $list, array $types) => (bool) array_filter($list, fn ($e) => in_array($e['type'], $types, true)
-            && ($e['precision'] ?? 'day') !== StationTimeline::AFTER);
+            && (($e['precision'] ?? 'day') !== StationTimeline::AFTER || $e['type'] === 'opening'));
         $out = $explicit;
         foreach ([['opening'], ['closure', 'demolition'], ['closure_passenger'], ['reopening']] as $types) {
             if (! $has($explicit, $types)) {
                 $out = array_merge($out, array_values(array_filter($evs, fn ($e) => $e['inferred'] && in_array($e['type'], $types, true))));
             }
+        }
+        // Une ouverture corrigée (correction sourcée, database/data/gares_corrections.php) remplace celles des
+        // autres sources : sans cela, la plus ancienne l'emportait et la date démontrée fausse restait sur la carte
+        // (Breitenbach, 1868 de Wikidata contre le 01/11/1893 de sa section).
+        $corrected = fn (array $e): bool => $e['type'] === 'opening' && ($e['source'] ?? null) === StationTimeline::CORRECTION;
+        if (array_filter($out, $corrected) !== []) {
+            $out = array_values(array_filter($out, fn ($e) => $e['type'] !== 'opening' || $corrected($e)));
         }
         // Plusieurs sources pour l'ouverture : on garde la plus ancienne
         // (les autres décrivent souvent la même ouverture à une autre précision).
@@ -661,7 +774,8 @@ class BuildStationEras extends Command
         $line = GeneratedText::lineInSentenceSql('l.name');
         $xLine = GeneratedText::lineInSentenceSql('x.lname');
         // Une fermeture « après 1950 » (date_precision = after) n'est pas une date : elle ne bloque pas la déduction.
-        $explicit = fn (string $types) => "NOT EXISTS (SELECT 1 FROM station_events x WHERE x.station_id = s.id AND NOT x.is_inferred AND x.type IN ({$types}) AND x.date_precision <> 'after')";
+        // Une ouverture « après 1890 » (borne d'une ouverture encadrée, StationTimeline::openingBounds) la bloque.
+        $explicit = fn (string $types) => "NOT EXISTS (SELECT 1 FROM station_events x WHERE x.station_id = s.id AND NOT x.is_inferred AND x.type IN ({$types}) AND (x.date_precision <> 'after' OR x.type = 'opening'))";
         // Deux événements de ligne à la même date : départage fixe (avant, l'ordre physique des lignes
         // décidait, et la date d'une gare changeait d'un passage à l'autre). D'abord la précision la MOINS
         // fine : une source « au jour » qui tombe sur le 1er du mois d'une autre source « au mois » ne fait
@@ -675,6 +789,22 @@ class BuildStationEras extends Command
         //    pour une section précise (PK ou géométrie) passe avant un événement
         //    « toute la ligne », qui donne souvent la 1re ouverture d'une ligne
         //    ouverte par sections (ex. Paris - Brest : 1840 pour toutes les gares).
+        //    « Toute la ligne » : résolu en whole_line (vff:resolve-event-sections lui
+        //    donne le tracé de référence entier pour géométrie) ou sans portion du tout.
+        //    Sans le premier cas, l'ouverture Wikidata de la ligne entière passait pour
+        //    une section et datait toutes les gares de la première (Chaville - Vélizy :
+        //    1840 au lieu du tronçon de 1902 ; Moulot : 1855 au lieu de 1893).
+        $wholeLine = "(le.section_resolution = 'whole_line' OR (le.section_pk_start_m IS NULL AND le.section_geom IS NULL))";
+        //    Gardes (mesure du 23/11 sur 278 gares relues) : deux sortes d'événements ne valent pas
+        //    une section et restent au rang « toute la ligne » (la plus ancienne l'emporte, comme avant) :
+        //    - un tracé OHM ou archéoferroviaire sans deuxième extrémité nommée (« portion de 300,5 km
+        //      près de La Gorp » : le way de la LGV SEA, 2017 pour Gauriaguet, Aubie et Biard ; « (1921) d'après
+        //      le nom du tracé » : une exploitation de guerre). Un tracé « A - B » aux deux bouts nommés reste
+        //      une section : sur la mesure, il est le plus souvent juste (Thionville - Anzeling 1863) ;
+        //    - une ligne qui ne rattache la gare que par segment (proximité du dessin, sans PK de source)
+        //      alors que la gare a une autre ligne à PK sourcé : c'est la ligne voisine, pas la sienne.
+        $weakSection = "((le.source IN ('ohm', 'archeoferroviaire') AND COALESCE(le.section_to, '') = '') OR (sl.method = 'segment' AND EXISTS (SELECT 1 FROM station_lines sl3 WHERE sl3.station_id = s.id AND sl3.line_id <> sl.line_id AND sl3.method IN ('sncf_pk', 'source_pk'))))";
+        $notSection = "({$wholeLine} OR {$weakSection})";
         $a = DB::affectingStatement(<<<SQL
             INSERT INTO station_events (station_id, type, event_date, date_precision, source, source_ref, source_url, is_inferred, note, created_at, updated_at)
             SELECT DISTINCT ON (s.id) s.id, 'opening', le.event_date, le.date_precision, 'inferred:line_event', 'line_event:'||le.id,
@@ -684,7 +814,7 @@ class BuildStationEras extends Command
             JOIN lines l ON l.id = sl.line_id
             JOIN line_events le ON le.line_id = sl.line_id AND le.type IN ('opening', 'opening_passenger') AND {$cover}
             WHERE {$explicit("'opening'")}
-            ORDER BY s.id, (le.section_pk_start_m IS NULL AND le.section_geom IS NULL), le.event_date, {$precisionRank}, le.id
+            ORDER BY s.id, {$notSection}, le.event_date, {$precisionRank}, le.id
         SQL);
         // b. À défaut, tracés datés passant à < 30 m (OHM : start_date).
         $b = DB::affectingStatement(<<<SQL
@@ -815,7 +945,20 @@ class BuildStationEras extends Command
         SQL);
         $this->line("Dates déduites : ouverture ligne {$a}, ouverture tracé {$b}, fermeture lignes {$c}, fermeture tracé {$d}, fermeture voyageurs {$e}, fermeture avant réouverture {$g}, réouverture {$f}");
 
-        // Dates retenues sur la fiche quand la gare n'en a pas de propre.
+        // Dates retenues sur la fiche quand la gare n'en a pas de propre. L'intervalle de la règle G3
+        // (boundOpeningsByMap) est recalculé à chaque passage, à partir de la date déduite.
+        // Une ouverture encadrée par une correction (applyCorrectedOpenings, déjà passée) garde sa borne basse.
+        DB::statement("UPDATE stations SET provenance = provenance - 'opened_after' - 'opened_rule' WHERE jsonb_exists_any(provenance, ARRAY['opened_after', 'opened_rule']) AND provenance->>'opened_at' IS DISTINCT FROM 'correction'");
+        // Date de la fiche venue d'une source (osm, ohm, wikidata, wikipedia) dont l'ouverture a été neutralisée par une
+        // correction (StationCorrections, « neutralize ») : vff:consolidate-stations l'avait copiée sur la fiche et seul son
+        // événement disparaît. Sans cette étape, Chailvet-Urcel gardait le 02/06/1862 d'OSM, déclaré impossible, et la fiche
+        // contredisait la section de sa ligne (3 janvier 1866). La date déduite des lignes la remplace ci-dessous.
+        DB::statement(<<<'SQL'
+            UPDATE stations s SET opened_at = NULL, opened_precision = NULL, provenance = s.provenance - 'opened_at'
+            WHERE s.opened_at IS NOT NULL AND s.provenance->>'opened_at' IN ('osm', 'ohm', 'wikidata', 'wikipedia')
+              AND NOT EXISTS (SELECT 1 FROM station_events e WHERE e.station_id = s.id AND NOT e.is_inferred AND e.type = 'opening'
+                              AND e.source = s.provenance->>'opened_at' AND e.event_date = s.opened_at)
+        SQL);
         DB::statement(<<<'SQL'
             UPDATE stations s SET opened_at = e.event_date, opened_precision = e.date_precision,
                    provenance = COALESCE(s.provenance, '{}'::jsonb) || jsonb_build_object('opened_at', e.source)
@@ -882,6 +1025,24 @@ class BuildStationEras extends Command
     }
 
     /**
+     * Règle G7 : gares à code UIC qui n'ont aucune ligne dans la série de fréquentation SNCF (station_attendances,
+     * jeu national des gares desservies par des voyageurs depuis 2015). Vide si la série n'est pas importée
+     * (vff:import-sncf-attendance) : « absente » ne veut alors rien dire.
+     *
+     * @return array<int, true>
+     */
+    private function unattendedStations(): array
+    {
+        if (! DB::table('station_attendances')->exists()) {
+            return [];
+        }
+
+        return array_fill_keys(array_map('intval', DB::table('stations as s')->whereNotNull('s.uic_code')
+            ->whereNotExists(fn ($q) => $q->from('station_attendances as a')->whereColumn('a.station_id', 's.id'))
+            ->pluck('s.id')->all()), true);
+    }
+
+    /**
      * Indices de desserte actuelle par gare (StationTimeline::currentStatus) :
      * jeu gares-de-voyageurs (et date du relevé), arrêt en service selon OSM /
      * Wikidata, drapeau fret de liste-des-gares, source du statut.
@@ -920,8 +1081,15 @@ class BuildStationEras extends Command
      * dans l'intervalle où station_eras place la fermeture
      * (StationTimeline::resolveClosure) ; toutes les ères sont relues en base
      * (après un --era seul aussi, ex. vff:refresh-current-era).
+     *
+     * Règle G7 ($unattended, StationTimeline::closedByAttendance) : l'intervalle d'une gare absente de la série de
+     * fréquentation SNCF se termine au 31/12/2014 (provenance closed_rule = g7).
+     *
+     * Règle G6 ($closureByLine, StationTimeline::closureFromLinePassengerEnds) : une gare fermée sans date
+     * (intervalle des ères, aucun candidat) prend la fin des voyageurs de ses lignes quand chacune est
+     * rattachée à sa section par PK (provenance closed_rule = g6).
      */
-    private function resolveClosures(): void
+    private function resolveClosures(bool $closureByLine = false, array $unattended = []): void
     {
         $current = DB::table('eras')->where('is_current', true)->value('year');
         if ($current === null) {
@@ -971,7 +1139,9 @@ class BuildStationEras extends Command
             $servedUntil[(int) $r->station_id] = (int) $r->y;
         }
         $stations = DB::table('stations')->get(['id', 'closed_at', 'closed_precision', DB::raw("provenance->>'kind' AS kind"),
-            DB::raw("provenance->>'closed_at' AS src"), DB::raw("provenance->>'closed_after' AS after"), 'source_status', 'status']);
+            DB::raw("provenance->>'closed_at' AS src"), DB::raw("provenance->>'closed_after' AS after"),
+            DB::raw("provenance->>'closed_rule' AS rule"), 'source_status', 'status']);
+        [$lineEnds, $reopened] = $closureByLine ? $this->linePassengerEndsByPk($today) : [[], []];
         // Mêmes règles que la chronologie (canonicalEvents) : fermeture en masse contredite par la desserte
         // actuelle, « fermeture » Wikidata d'une gare fret seul = fin des voyageurs (Layrac 1970), de même
         // quand une source plus sûre date le fret plus tard (Livarot 1938 / 1990).
@@ -986,6 +1156,9 @@ class BuildStationEras extends Command
 
         $rows = [];
         $stats = ['fermées' => 0, 'date de la gare' => 0, 'fin de desserte des lignes' => 0, 'intervalle' => 0, 'conflits' => 0, 'modifiées' => 0];
+        if ($closureByLine) {
+            $stats = ['G6 (fin des voyageurs des lignes par PK)' => 0] + $stats;
+        }
         foreach ($stations as $st) {
             $sid = (int) $st->id;
             if ($st->kind !== null) {
@@ -1005,6 +1178,23 @@ class BuildStationEras extends Command
             $c = StationTimeline::dropLineClosuresBeforeService($c, $servedUntil[$sid] ?? null);
             $c = StationTimeline::roundYearAsDecade($c);
             $r = StationTimeline::resolveClosure($eras[$sid], (int) $current, $today, $c);
+            if ($closureByLine && $r !== null && $r['precision'] === StationTimeline::RANGE && $r['source'] === 'vff:eras') {
+                $g6 = StationTimeline::closureFromLinePassengerEnds($eras[$sid], (int) $current, $r['date'], $today,
+                    $lineEnds[$sid] ?? [], $reopened[$sid] ?? null);
+                if ($g6 !== null) {
+                    $r = ['date' => $g6['date'], 'precision' => $g6['precision'], 'source' => 'inferred:line_event', 'after' => null,
+                        'conflict' => $r['conflict'], 'rule' => StationTimeline::RULE_CLOSURE_BY_LINE];
+                    $stats['G6 (fin des voyageurs des lignes par PK)']++;
+                }
+            }
+            // G7 : sans voyageur dans la série SNCF 2015-2024, l'intervalle des ères (qui va jusqu'à l'ère 2020) se
+            // resserre : fermée avant 2015 (au plus tard le 31/12/2014), provenance closed_rule = g7.
+            $cap = StationTimeline::ATTENDANCE_FIRST_YEAR - 1;
+            if ($r !== null && isset($unattended[$sid]) && $r['precision'] === StationTimeline::RANGE && $r['source'] === 'vff:eras'
+                && (int) substr($r['date'], 0, 4) > $cap && ($r['after'] === null || $r['after'] < $cap)) {
+                $r['date'] = sprintf('%04d-12-31', $cap);
+                $r['rule'] = StationTimeline::RULE_NO_ATTENDANCE;
+            }
             if ($r === null) {
                 // Ouverte aujourd'hui : pas de date de fermeture, sauf une fermeture à venir ou saisie à la main.
                 if ($st->closed_at !== null && $st->closed_at <= $today && ! $manual($st)) {
@@ -1023,9 +1213,9 @@ class BuildStationEras extends Command
             if ($r['conflict'] !== null) {
                 $stats['conflits']++;
             }
-            $prov = ['closed_at' => $r['source'], 'closed_after' => $r['after'], 'closed_conflict' => $r['conflict']];
+            $prov = ['closed_at' => $r['source'], 'closed_after' => $r['after'], 'closed_conflict' => $r['conflict'], 'closed_rule' => $r['rule'] ?? null];
             if ($st->closed_at === $r['date'] && $st->closed_precision === $r['precision'] && $st->src === $r['source']
-                && (string) $st->after === (string) $r['after'] && $r['conflict'] === null) {
+                && (string) $st->after === (string) $r['after'] && $r['conflict'] === null && (string) $st->rule === (string) ($r['rule'] ?? '')) {
                 continue;
             }
             $rows[] = [$sid, $r['date'], $r['precision'], json_encode($prov)];
@@ -1036,7 +1226,7 @@ class BuildStationEras extends Command
                 $values = implode(', ', array_fill(0, count($chunk), '(?::bigint, ?::date, ?::varchar, ?::jsonb)'));
                 DB::update(<<<SQL
                     UPDATE stations s SET closed_at = v.d, closed_precision = v.p,
-                           provenance = jsonb_strip_nulls((COALESCE(s.provenance, '{}'::jsonb) - 'closed_at' - 'closed_after' - 'closed_conflict') || v.prov)
+                           provenance = jsonb_strip_nulls((COALESCE(s.provenance, '{}'::jsonb) - 'closed_at' - 'closed_after' - 'closed_conflict' - 'closed_rule') || v.prov)
                     FROM (VALUES {$values}) AS v(id, d, p, prov)
                     WHERE s.id = v.id
                 SQL, array_merge(...$chunk));
@@ -1044,6 +1234,52 @@ class BuildStationEras extends Command
         });
         $this->line('Dates de fermeture retenues (carte, fiche gare, fiche ligne) : '
             .collect($stats)->map(fn ($n, $k) => "{$k} {$n}")->implode(', '));
+    }
+
+    /**
+     * Règle G6 : pour chaque gare, une entrée par ligne exigée (rattachements hors terminus nommé ou relu,
+     * comme la fermeture aux voyageurs déduite, inferEvents e) : la dernière fin des voyageurs de la ligne
+     * (au plus tard aujourd'hui) dont la section est donnée par PK et couvre le PK de la gare (même marge que
+     * AttachStations::EVENT_COVERS_STATION), sans réouverture de la ligne à la gare après elle ; null sinon.
+     * Un événement « toute la ligne » ou rattaché par la seule géométrie ne compte pas. freight_after : la
+     * ligne ferme ensuite au fret ou à tout trafic à la gare (tout rattachement). Avec, la dernière réouverture
+     * connue de chaque gare.
+     *
+     * @return array{0: array<int, list<array{date: ?string, precision: ?string, freight_after: bool}>>, 1: array<int, string>}
+     */
+    private function linePassengerEndsByPk(string $today): array
+    {
+        $reopeningCovers = AttachStations::eventCovers('r');
+        $freightCovers = AttachStations::eventCovers('f');
+        $ends = [];
+        foreach (DB::select(<<<SQL
+            SELECT sl.station_id, x.event_date::text AS event_date, x.date_precision, COALESCE(x.freight_after, FALSE) AS freight_after
+            FROM station_lines sl
+            JOIN stations s ON s.id = sl.station_id
+            LEFT JOIN LATERAL (
+                SELECT le.event_date, le.date_precision,
+                       EXISTS (SELECT 1 FROM line_events f WHERE f.line_id = sl.line_id AND f.type IN ('closure', 'closure_freight')
+                               AND f.event_date > le.event_date AND {$freightCovers}) AS freight_after
+                FROM line_events le
+                WHERE le.line_id = sl.line_id AND le.type = 'closure_passenger' AND le.event_date <= ?::date
+                  AND le.section_pk_start_m IS NOT NULL AND le.section_pk_end_m IS NOT NULL AND sl.pk_m IS NOT NULL
+                  AND sl.pk_m BETWEEN LEAST(le.section_pk_start_m, le.section_pk_end_m) - 500
+                                  AND GREATEST(le.section_pk_start_m, le.section_pk_end_m) + 500
+                  AND NOT EXISTS (SELECT 1 FROM line_events r WHERE r.line_id = sl.line_id
+                                  AND r.type IN ('reopening', 'reopening_passenger') AND r.event_date > le.event_date AND {$reopeningCovers})
+                ORDER BY le.event_date DESC, le.id LIMIT 1
+            ) x ON TRUE
+            WHERE sl.method NOT IN ('terminus_name', 'terminus_reviewed')
+        SQL, [$today]) as $r) {
+            $ends[(int) $r->station_id][] = ['date' => $r->event_date, 'precision' => $r->date_precision, 'freight_after' => (bool) $r->freight_after];
+        }
+        $reopened = [];
+        foreach (DB::table('station_events')->where('type', 'reopening')->groupBy('station_id')
+            ->selectRaw('station_id, MAX(event_date)::text AS d')->get() as $r) {
+            $reopened[(int) $r->station_id] = (string) $r->d;
+        }
+
+        return [$ends, $reopened];
     }
 
     /**

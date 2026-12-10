@@ -13,6 +13,7 @@ use App\Services\Api\LineDirectoryQuery;
 use App\Services\Api\SortedCursor;
 use App\Services\LineSheet;
 use App\Services\Signalling\LineSignallingHistory;
+use App\Services\Signalling\SignallingDating;
 use App\Services\TraceExport\LineTraceExport;
 use App\Support\QueryBoolean;
 use Dedoc\Scramble\Attributes\Group;
@@ -187,7 +188,11 @@ class LineController extends Controller
      * (`source` : `wikidata`, `sncf`, `vff`), sa portée (`scope` : `line`
      * ligne entière, ou `part` : élément Wikidata qui n'en décrit qu'une
      * partie, `item`) et, s'il y a lieu, sa date (`as_of`). `label` et `note`
-     * sont en français.
+     * sont en français. Le nombre de voies (`tracks`, champ `n`) vient du régime
+     * d'exploitation de SNCF Réseau (`source` `sncf`, `as_of` `today`) quand ce
+     * jeu l'établit, avec `km` (longueur où ce nombre vaut) si la ligne mêle voie
+     * unique et double voie ; sinon de la fiche (`nb_voies_default`). Détail par
+     * portion : `GET /lines/{line}/infrastructure`.
      *
      * **Phases** (`phases`) : les changements datés de la ligne, tirés des
      * événements (`date` ISO et `precision` : `day`, `month`, `year`, ou
@@ -231,7 +236,8 @@ class LineController extends Controller
      *
      * **Gares** (`stations`) : toutes les gares de la ligne, toutes ères, dans
      * l'ordre du tracé : `pk_m`/`pk_label`, dates (`opened_at`, `closed_at` et
-     * leur précision, `closed_after` : fermée après cette année),
+     * leur précision, `opened_after` : ouverte après cette année quand l'ouverture, déduite des lignes
+     * et bornée par la carte, est en précision `range`, `closed_after` : fermée après cette année),
      * `served_from`/`served_until` (années de desserte par cette ligne),
      * `served_until_kind` (`year` : année tirée d'une date ; `upper_bound` :
      * desservie au plus tard cette année, fermeture de la gare connue
@@ -269,7 +275,9 @@ class LineController extends Controller
      * `signalling`, `signalling_history`, `stops`, `media`, `events`, `history`, `segments`).
      * **Signalisation** (`signalling`) : l'état actuel (`block_systems_km`, `train_protection_km`, `ranges`,
      * SNCF Réseau) et `history`, les mises en service datées lues dans Wikipédia (même contenu que
-     * `signalling_history`).
+     * `signalling_history`), plus `dating` : la date connue du cantonnement, calculée (`status` : `dated`, `undated` pour
+     * une ligne classique en service dont aucun document libre consulté ne date la signalisation, ou `not_applicable` ;
+     * `checked_at`, date du dernier passage ; `messages` : la mention en `fr`, `en` et `de`).
      */
     #[PathParameter('line', 'Identifiant (slug) de la ligne, tel que renvoyé par l\'annuaire ou la recherche. Les lignes du réseau ferré national sont nommées `rfn-` suivi de leur code à 6 chiffres.', example: 'rfn-447000')]
     #[QueryParameter('geometry', 'Joindre le tracé GeoJSON de chaque portion (`portions.geometry`) : `true` ou `false` (par défaut). Une portion dont une source n\'autorise pas la redistribution garde `geometry` à `null`, avec `geometry_withheld` et `geometry_withheld_reason`.', type: 'boolean', default: false, example: false)]
@@ -277,11 +285,11 @@ class LineController extends Controller
     #[ApiResponse(404, 'Ligne inconnue.', examples: [ErrorExamples::LINE_NOT_FOUND])]
     #[ApiResponse(422, '`geometry` n\'est pas un booléen.', examples: [ErrorExamples::GEOMETRY_INVALID])]
     #[ApiResponse(429, ErrorExamples::TOO_MANY_REQUESTS, examples: [ErrorExamples::TOO_MANY_REQUESTS_BODY])]
-    public function show(Request $request, Line $line, LineSheet $sheet, LineSignallingHistory $signallingHistory): JsonResponse
+    public function show(Request $request, Line $line, LineSheet $sheet, LineSignallingHistory $signallingHistory, SignallingDating $dating): JsonResponse
     {
         $request->merge(['geometry' => QueryBoolean::cast($request->query('geometry'))])->validate(['geometry' => ['nullable', 'boolean']]);
 
-        return LineSheetResource::make($sheet->build($line) + ['signalling_history' => $signallingHistory->facts($line)])->response()->header('Cache-Control', 'public, max-age=300');
+        return LineSheetResource::make($sheet->build($line) + ['signalling_history' => $signallingHistory->facts($line), 'signalling_dating' => $dating->forLine($line)])->response()->header('Cache-Control', 'public, max-age=300');
     }
 
     /**
@@ -301,13 +309,14 @@ class LineController extends Controller
      *   `museum`) pour une exploitation associative ;
      * - `electrified`, `voltage_v` (1500, 25000, 750, 3000…), `electrified_year`,
      *   `electrification_source` ; `max_speed_kmh` et `max_speed_source` ;
-     *   `gauge_mm` (1435 voie normale, 1000 voie métrique, 600…), `gauge_class` ;
+     *   `gauge_mm` (1435 voie normale, 1000 voie métrique, 600…), `gauge_class` (nuls quand seule une
+     *   source à usage non commercial donne l'écartement) ;
      *   `signalling`, `train_protection` ; `operator` ;
      * - `pk_start_m`, `pk_end_m`, `length_m` en mètres (`null` si inconnus) ;
      * - `dismantled_at` (`AAAA-MM-JJ`) ; `reuse` après dépose : `greenway`
      *   (voie verte), `road`, `path`, `urban`, `other` ;
      * - `source` du tracé (`osm`, `bdtopo` IGN, `ohm`, `sncf`,
-     *   `archeoferroviaire`, `contrib`…) et `provenance` : fournisseur et
+     *   `contrib`… ; voir `/sources`) et `provenance` : fournisseur et
      *   licence (voir `/sources`) ;
      * - `geometry` (avec `geometry=true`) : LineString GeoJSON, WGS 84,
      *   coordonnées longitude, latitude à 6 décimales ; `null` pour un tronçon

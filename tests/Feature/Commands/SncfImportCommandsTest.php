@@ -358,23 +358,68 @@ class SncfImportCommandsTest extends TestCase
         DB::table('sncf_line_catlig')->insert(['code_ligne' => '752000', 'catlig' => 'Ligne à grande vitesse']);
 
         $this->artisan('vff:import-sncf-signalling')
-            ->expectsOutputToContain('✓ 3 tranches insérées')
-            ->expectsOutputToContain('✓ 1 portions KVB rapprochées')
-            ->expectsOutputToContain('État final : 3 tranches sur 2 lignes (1 avec KVB)')
+            ->expectsOutputToContain('✓ 4 tranches insérées')
+            ->expectsOutputToContain('✓ 1 tranches équipées KVB (1 découpées aux PK du KVB)')
+            ->expectsOutputToContain('État final : 6 tranches sur 2 lignes (1 avec KVB)')
             ->assertSuccessful();
 
         $ranges = DB::table('line_signalling')->orderBy('line_id')->orderBy('pk_start_m')
             ->get(['line_id', 'pk_start_m', 'pk_end_m', 'signalling', 'train_protection', 'kvb_equipped', 'note']);
-        $this->assertSame([$classic->id, 0, 10_000, 'BAL', ['KVB'], true], [$ranges[0]->line_id, $ranges[0]->pk_start_m, $ranges[0]->pk_end_m, $ranges[0]->signalling, json_decode($ranges[0]->train_protection, true), $ranges[0]->kvb_equipped]);
+        // BAL de 0+000 à 10+000, KVB de 2+000 à 4+000 seulement : la tranche est coupée aux PK du KVB.
+        $this->assertSame(
+            [[$classic->id, 0, 2_000, 'BAL', null, false], [$classic->id, 2_000, 4_000, 'BAL', ['KVB'], true], [$classic->id, 4_000, 10_000, 'BAL', null, false]],
+            $ranges->take(3)->map(fn ($r) => [$r->line_id, $r->pk_start_m, $r->pk_end_m, $r->signalling, json_decode((string) $r->train_protection, true), $r->kvb_equipped])->all());
         // PK inversés dans la source : remis dans l'ordre.
-        $this->assertSame([10_000, 17_250, 'BMVU', null, false], [$ranges[1]->pk_start_m, $ranges[1]->pk_end_m, $ranges[1]->signalling, $ranges[1]->train_protection, $ranges[1]->kvb_equipped]);
+        $this->assertSame([10_000, 17_250, 'BMVU', null, false], [$ranges[3]->pk_start_m, $ranges[3]->pk_end_m, $ranges[3]->signalling, $ranges[3]->train_protection, $ranges[3]->kvb_equipped]);
+        // « Sans cantonnement » : une valeur à part, pas un trou ; ni protection ni KVB.
+        $this->assertSame([17_250, 18_000, 'NONE', null, false], [$ranges[4]->pk_start_m, $ranges[4]->pk_end_m, $ranges[4]->signalling, $ranges[4]->train_protection, $ranges[4]->kvb_equipped]);
+        $this->assertSame(['NONE'], json_decode((string) DB::table('line_signalling')->where('signalling', 'NONE')->value('signalling_systems'), true));
         // LGV : cabine TVM (protection intégrée), jamais de KVB.
-        $this->assertSame([$lgv->id, 'TVM-430', ['TVM-430'], false], [$ranges[2]->line_id, $ranges[2]->signalling, json_decode($ranges[2]->train_protection, true), $ranges[2]->kvb_equipped]);
-        $this->assertSame('Source : SNCF Open Data, mode-de-cantonnement-des-lignes', $ranges[0]->note);
+        $this->assertSame([$lgv->id, 'TVM-430', ['TVM-430'], false], [$ranges[5]->line_id, $ranges[5]->signalling, json_decode($ranges[5]->train_protection, true), $ranges[5]->kvb_equipped]);
+        $this->assertSame('Source : SNCF Open Data, mode-de-cantonnement-des-lignes ; découpée aux PK du KVB (SNCF Open Data, lignes-equipees-de-kvb)', $ranges[0]->note);
+        $this->assertSame('Source : SNCF Open Data, mode-de-cantonnement-des-lignes', $ranges[3]->note);
 
         $snapshot = $this->snapshot(['line_signalling'], except: ['id']);
         $this->artisan('vff:import-sncf-signalling')->assertSuccessful();
         $this->assertSame($snapshot, $this->snapshot(['line_signalling'], except: ['id']));
+    }
+
+    public function test_signalling_import_reads_letter_kilometres_of_the_rer_c_lines(): void
+    {
+        $this->serve('mode-de-cantonnement-des-lignes', ['results' => [
+            ['code_ligne' => '983000', 'libelle' => 'Block automatique lumineux', 'pkd' => 'D+000', 'pkf' => 'D+841'],
+            ['code_ligne' => '984000', 'libelle' => 'Block automatique lumineux', 'pkd' => 'D+841', 'pkf' => 'H+566'],
+        ]]);
+        $this->serve('lignes-equipees-de-kvb', ['results' => []]);
+        $first = $this->rfnLine('983000', 'Ligne des Invalides à Quai-d\'Orsay');
+        $second = $this->rfnLine('984000', 'Ligne de Quai-d\'Orsay à Paris-Austerlitz');
+
+        $this->artisan('vff:import-sncf-signalling')->expectsOutputToContain('✓ 2 tranches insérées')->assertSuccessful();
+
+        // Une lettre = 1 000 m : la seconde ligne commence où la première finit, 3 725 m de long.
+        $this->assertSame([3_000, 3_841], [(int) DB::table('line_signalling')->where('line_id', $first->id)->value('pk_start_m'), (int) DB::table('line_signalling')->where('line_id', $first->id)->value('pk_end_m')]);
+        $this->assertSame([3_841, 7_566], [(int) DB::table('line_signalling')->where('line_id', $second->id)->value('pk_start_m'), (int) DB::table('line_signalling')->where('line_id', $second->id)->value('pk_end_m')]);
+    }
+
+    public function test_signalling_import_deduces_other_ranges_from_the_operating_regime(): void
+    {
+        $this->serve('mode-de-cantonnement-des-lignes', ['results' => [
+            ['code_ligne' => '700000', 'libelle' => '_Autre', 'pkd' => '000+000', 'pkf' => '030+000'],
+        ]]);
+        $this->serve('lignes-equipees-de-kvb', ['results' => []]);
+        $this->serve('regime-dexploitation-des-lignes', ['results' => [
+            ['code_ligne' => '700000', 'exploitati' => 'Voie unique à trafic restreint (consigne de ligne)', 'pkd' => '000+000', 'pkf' => '010+000'],
+            ['code_ligne' => '700000', 'exploitati' => 'Voie unique', 'pkd' => '010+000', 'pkf' => '020+000'],
+            ['code_ligne' => '700000', 'exploitati' => 'Voie unique à signalisation simplifiée', 'pkd' => '020+000', 'pkf' => '030+000'],
+        ]]);
+        $line = $this->rfnLine('700000', 'Ligne de Alpha à Bravo');
+
+        $this->artisan('vff:import-sncf-signalling')->expectsOutputToContain('✓ 2 tranches insérées (dont 2 déduites')->assertSuccessful();
+
+        $ranges = DB::table('line_signalling')->where('line_id', $line->id)->orderBy('pk_start_m')->get(['pk_start_m', 'pk_end_m', 'signalling', 'source_label', 'note']);
+        $this->assertSame([[0, 10_000, 'NONE'], [20_000, 30_000, 'CT-VU']], $ranges->map(fn ($r) => [$r->pk_start_m, $r->pk_end_m, $r->signalling])->all());
+        $this->assertSame('_Autre', $ranges[0]->source_label);
+        $this->assertStringContainsString('EPSF', $ranges[0]->note);
     }
 
     public function test_signalling_import_keeps_both_systems_of_a_combined_label(): void
@@ -402,6 +447,63 @@ class SncfImportCommandsTest extends TestCase
             ['ETCS_L2', ['ETCS_L2', 'TVM-300'], 'European train control system 2/Transmission voie-machine 300', ['ERTMS_L2', 'TVM-300'], false],
             [$ranges[1]->signalling, json_decode($ranges[1]->signalling_systems, true), $ranges[1]->source_label, json_decode($ranges[1]->train_protection, true), $ranges[1]->kvb_equipped],
         );
+    }
+
+    /**
+     * Two parts of a line sharing PKs are two places (330000, records of SNCF Réseau of 19/11/2026: part 1 BAPR from
+     * 30+214 to 30+900, part 2 BAPR from 30+095 to 67+637): the part is kept, served, and the KVB of one part is only laid on
+     * the ranges of that part (here the KVB of part 2 alone, from 30+095 to 119+044).
+     */
+    public function test_signalling_import_keeps_the_part_and_lays_the_kvb_on_its_own_part(): void
+    {
+        $this->serve('mode-de-cantonnement-des-lignes', ['results' => [
+            ['code_ligne' => '330000', 'libelle' => 'Block automatique à permissivité restreinte de double voie', 'rg_troncon' => 1, 'pkd' => '030+214', 'pkf' => '030+900'],
+            ['code_ligne' => '330000', 'libelle' => 'Block automatique à permissivité restreinte de double voie', 'rg_troncon' => 2, 'pkd' => '030+095', 'pkf' => '067+637'],
+        ]]);
+        $this->serve('lignes-equipees-de-kvb', ['results' => [
+            ['code_ligne' => '330000', 'rg_troncon' => 2, 'pkd' => '030+095', 'pkf' => '119+044'],
+        ]]);
+        $line = $this->rfnLine('330000', 'Ligne de St-Denis à Dieppe');
+
+        // À blanc : mêmes comptes, rien d'écrit.
+        $this->artisan('vff:import-sncf-signalling', ['--dry-run' => true])
+            ->expectsOutputToContain('État final : 2 tranches sur 1 lignes (1 avec KVB)')->expectsOutputToContain('À blanc : rien écrit.')->assertSuccessful();
+        $this->assertSame(0, DB::table('line_signalling')->count());
+
+        $this->artisan('vff:import-sncf-signalling')->expectsOutputToContain('✓ 1 tranches équipées KVB (0 découpées aux PK du KVB)')->assertSuccessful();
+
+        $ranges = DB::table('line_signalling')->where('line_id', $line->id)->orderBy('rg_troncon')->get(['rg_troncon', 'pk_start_m', 'pk_end_m', 'kvb_equipped']);
+        $this->assertSame([[1, 30_214, 30_900, false], [2, 30_095, 67_637, true]],
+            $ranges->map(fn ($r) => [$r->rg_troncon, $r->pk_start_m, $r->pk_end_m, $r->kvb_equipped])->all());
+        $served = $this->getJson("/api/v1/lines/{$line->slug}/signalling")->assertOk()->json('ranges');
+        $this->assertSame([[2, ['KVB']], [1, []]], array_map(fn (array $r): array => [$r['rg_troncon'], $r['train_protection']], $served));
+    }
+
+    /**
+     * The KVB is laid between its own PKs, not over the whole block range it touches (975900, records of SNCF Réseau of
+     * 19/11/2026: part 1 BAL from 9+906 to 12+985 with KVB from 10+380 to 12+985 only; part 2 BAL from 12+000 to 14+594
+     * fully equipped). Before, part 1 was said equipped from 9+906.
+     */
+    public function test_signalling_import_cuts_a_range_at_the_pk_of_its_kvb(): void
+    {
+        $this->serve('mode-de-cantonnement-des-lignes', ['results' => [
+            ['code_ligne' => '975900', 'libelle' => 'Block automatique lumineux', 'rg_troncon' => 1, 'pkd' => '009+906', 'pkf' => '012+985'],
+            ['code_ligne' => '975900', 'libelle' => 'Block automatique lumineux', 'rg_troncon' => 2, 'pkd' => '012+000', 'pkf' => '014+594'],
+        ]]);
+        $this->serve('lignes-equipees-de-kvb', ['results' => [
+            ['code_ligne' => '975900', 'rg_troncon' => 1, 'pkd' => '010+380', 'pkf' => '012+985'],
+            ['code_ligne' => '975900', 'rg_troncon' => 2, 'pkd' => '012+000', 'pkf' => '014+594'],
+        ]]);
+        $line = $this->rfnLine('975900', 'Ligne de Lyon-Perrache à Lyon-Guillotière');
+
+        $this->artisan('vff:import-sncf-signalling')
+            ->expectsOutputToContain('✓ 2 tranches équipées KVB (1 découpées aux PK du KVB)')
+            ->expectsOutputToContain('État final : 3 tranches sur 1 lignes (2 avec KVB)')->assertSuccessful();
+
+        $ranges = DB::table('line_signalling')->where('line_id', $line->id)->orderBy('rg_troncon')->orderBy('pk_start_m')
+            ->get(['rg_troncon', 'pk_start_m', 'pk_end_m', 'signalling', 'train_protection', 'kvb_equipped']);
+        $this->assertSame([[1, 9_906, 10_380, 'BAL', null, false], [1, 10_380, 12_985, 'BAL', ['KVB'], true], [2, 12_000, 14_594, 'BAL', ['KVB'], true]],
+            $ranges->map(fn ($r) => [$r->rg_troncon, $r->pk_start_m, $r->pk_end_m, $r->signalling, json_decode((string) $r->train_protection, true), $r->kvb_equipped])->all());
     }
 
     public function test_signalling_import_keeps_existing_ranges_when_a_dataset_is_down(): void

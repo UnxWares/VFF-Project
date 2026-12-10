@@ -1,21 +1,37 @@
-// Fixtures communes : espion de console et de réseau, langue, thème, axe-core.
+// Fixtures communes : espion de console et de réseau, langue, thème, axe-core, relais externes simulés.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test as base } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
+
+// Vue aérienne de remplacement (JPEG gris 16 x 10), servie à la place du relais de l'IGN.
+const VUE_AERIENNE = fileURLToPath(new URL('./vue-aerienne.jpg', import.meta.url));
 
 // Ce qui n'est pas une erreur du site : navigation annulée par la page suivante.
 const IGNORE_ECHEC = /ERR_ABORTED/;
 
 // Défauts du site déjà constatés : signalés dans le rapport (annotation), sans faire échouer
 // la suite. Retirer l'entrée dès que le défaut est corrigé.
-export const DEFAUTS_CONNUS = [
-    {
-        regle: 'label-content-name-mismatch',
-        cible: '.lang-trigger',
-        note: 'Le nom accessible du bouton de langue ne contient pas son texte visible (WCAG 2.5.3).',
-    },
-];
+export const DEFAUTS_CONNUS = [];
 
 export const test = base.extend({
+    // Le relais /media/aerial/{gare}/{période}.jpg lit le WMS de l'IGN à la première demande : depuis un
+    // runner de CI, l'IGN répond lentement ou pas du tout (503), et une période sans couverture au point de
+    // la gare du jeu minimal répond 404 (série 45148007135). La fumée vérifie nos pages, pas la Géoplateforme :
+    // le relais est simulé pour chaque page (le relais lui-même est couvert par les tests PHPUnit).
+    relaisSimules: [
+        async ({ page }, use) => {
+            await page.route('**/media/aerial/**', (route) =>
+                route.fulfill({
+                    status: 200,
+                    contentType: 'image/jpeg',
+                    headers: { 'Cache-Control': 'no-store' },
+                    path: VUE_AERIENNE,
+                }),
+            );
+            await use();
+        },
+        { auto: true },
+    ],
     // Surveille la page : console en erreur, requêtes échouées, réponses HTTP >= 400.
     espion: async ({ page }, use) => {
         const erreurs = { console: [], reseau: [], http: [] };
@@ -89,3 +105,38 @@ export async function verifier(page, espion, { chemin, statut = 200, titre, cle,
     expect(espion.reseau, `requêtes échouées de ${chemin}`).toEqual([]);
     expect(http, `réponses HTTP en erreur de ${chemin}`).toEqual([]);
 }
+
+/** Mot de passe jetable des comptes de la suite (la base de test est vidée à chaque exécution de la CI). */
+const MOT_DE_PASSE = 'Mot-de-passe-e2e-42';
+
+/**
+ * Test d'un membre connecté : un compte est créé une seule fois par processus de test (la route d'inscription est
+ * limitée à 10 par heure et par adresse), puis la session est reprise par chaque test. Adresse unique ; le compte
+ * n'existe que dans la base de la suite.
+ */
+export const testMembre = test.extend({
+    sessionMembre: [
+        async ({ browser }, use, workerInfo) => {
+            const baseURL = workerInfo.project.use.baseURL;
+            const contexte = await browser.newContext({ baseURL, locale: 'fr-FR' });
+            const page = await contexte.newPage();
+            await page.goto('/register');
+            await page.locator('#name').fill('Contributrice de test');
+            await page
+                .locator('#email')
+                .fill(`e2e-${workerInfo.project.name}-${Date.now()}@example.org`);
+            await page.locator('#password').fill(MOT_DE_PASSE);
+            await page.locator('#password_confirmation').fill(MOT_DE_PASSE);
+            await page.locator('#accept_terms').check();
+            await page.locator('form.auth-form button[type=submit]').click();
+            await page.waitForURL((url) => url.pathname === '/');
+            const etat = await contexte.storageState();
+            await contexte.close();
+            await use(etat);
+        },
+        { scope: 'worker' },
+    ],
+    storageState: async ({ sessionMembre }, use) => {
+        await use(sessionMembre);
+    },
+});

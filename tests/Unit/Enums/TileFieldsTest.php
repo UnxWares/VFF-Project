@@ -3,6 +3,7 @@
 namespace Tests\Unit\Enums;
 
 use App\Enums\TileFields;
+use App\Http\Controllers\Api\GeoController;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -37,9 +38,10 @@ class TileFieldsTest extends TestCase
     public function test_every_property_read_on_a_line_click_is_in_the_light_tile(): void
     {
         $railMap = self::source('Components/Map/RailMap.svelte');
-        $start = strpos($railMap, "map.on('click', LINE_LAYERS");
+        // Clic sur un tracé (des deux côtés du rideau) : onLineFeatureClick, jusqu'au rappel du parent.
+        $start = strpos($railMap, 'function onLineFeatureClick(');
         $this->assertNotFalse($start);
-        $end = strpos($railMap, "map.on('mouseenter', LINE_LAYERS", $start);
+        $end = strpos($railMap, "if (typeof onLineClick === 'function')", $start);
         $this->assertNotFalse($end);
         preg_match_all('/\bprops\.([a-z_]+)/', substr($railMap, $start, $end - $start), $m);
         $read = array_unique($m[1]);
@@ -53,7 +55,19 @@ class TileFieldsTest extends TestCase
     public function test_the_default_tile_keeps_its_cache_key(): void
     {
         $this->assertSame('', TileFields::All->cacheSuffix());
-        $this->assertSame(':map', TileFields::Map->cacheSuffix());
+        $this->assertSame(':map:'.TileFields::MAP_FORMAT, TileFields::Map->cacheSuffix());
         $this->assertSame(TileFields::Map, TileFields::from('map'));
+    }
+
+    public function test_the_api_documentation_lists_every_public_property_of_the_light_tile(): void
+    {
+        $doc = (string) (new \ReflectionMethod(GeoController::class, 'tile'))->getDocComment();
+        $light = substr($doc, (int) strpos($doc, '**Tuile allégée**'), 800);
+
+        // `advocacy_kind` (halo de réouverture) n'est volontairement pas décrit dans la doc publique
+        // (AdvocacyNotPublishedTest) : il reste dans la tuile sans être annoncé.
+        foreach (array_diff(TileFields::MAP_PROPERTIES, ['advocacy_kind']) as $property) {
+            $this->assertStringContainsString("`{$property}`", $light, "propriété {$property} absente de la documentation de fields=map");
+        }
     }
 }

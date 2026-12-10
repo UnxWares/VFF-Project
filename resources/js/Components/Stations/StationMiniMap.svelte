@@ -3,9 +3,10 @@
     import { onDestroy, onMount } from 'svelte';
     import { page } from '@inertiajs/svelte';
     import { i18n } from '$lib/i18n.js';
-    import { loadMaplibre } from '$lib/loadMaplibre.js';
-    import { isOfflineView, neutralMapStyle, reportPartialMap } from '$lib/offlineMap.svelte.js';
-    import { theme } from '$lib/stores/theme.svelte.js';
+    import { hasPmtilesProtocol, loadMaplibre } from '$lib/loadMaplibre.js';
+    import { MAP_MAX_ZOOM } from '$lib/basemap.js';
+    import { followBasemapTheme, pageMapStyle } from '$lib/mapStyle.svelte.js';
+    import { isOfflineView, reportPartialMap } from '$lib/offlineMap.svelte.js';
 
     /**
      * Mini-carte centrée sur une gare, avec ses voisines. Région nommée (le titre dit ce que montre
@@ -16,34 +17,12 @@
 
     let mapContainer = $state();
     let map = null;
+    // Carte dessinée sur le fond libre de VFF (lib/mapStyle.svelte.js) : ses couleurs suivent le thème.
+    let onBasemap = false;
+    followBasemapTheme(() => (onBasemap ? map : null));
 
     // Fin du signal « carte sur fond neutre » (lib/offlineMap.svelte.js), appelée quand la carte disparaît.
     let releasePartialMap = null;
-
-    /**
-     * @param {boolean} offline page lue sans réseau : fond neutre, aucune tuile ni style d'un tiers
-     * @returns {string | import('maplibre-gl').StyleSpecification}
-     */
-    function buildStyle(offline) {
-        if (offline) return neutralMapStyle({ dark: theme.isDark });
-        const key = import.meta.env.VITE_MAPTILER_KEY;
-        if (key) return `https://api.maptiler.com/maps/basic-v2/style.json?key=${key}`;
-        return {
-            version: 8,
-            sources: {
-                'osm-raster': {
-                    type: 'raster',
-                    tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-                    tileSize: 256,
-                    maxzoom: 19,
-                    attribution:
-                        '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-                },
-            },
-            layers: [{ id: 'osm', type: 'raster', source: 'osm-raster' }],
-            glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
-        };
-    }
 
     // MapLibre (1 Mo) chargé après l'affichage de la fiche : le texte ne l'attend plus.
     let destroyed = false;
@@ -53,11 +32,14 @@
         if (destroyed || !mapContainer) return;
         const offline = isOfflineView(page.props);
         if (offline) releasePartialMap = reportPartialMap();
+        const mapBackground = pageMapStyle(offline, { pmtiles: hasPmtilesProtocol() });
+        onBasemap = mapBackground.onBasemap;
         map = new maplibregl.Map({
             container: mapContainer,
-            style: buildStyle(offline),
+            style: mapBackground.style,
             center: [station.lng, station.lat],
             zoom: 12,
+            maxZoom: MAP_MAX_ZOOM,
             attributionControl: { compact: true },
             locale: {
                 'NavigationControl.ZoomIn': String($i18n.t('stations.map.zoom_in')),

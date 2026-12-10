@@ -27,10 +27,11 @@ class SecurityHeaders
 {
     /**
      * Fonctions du navigateur refusées à la page et à ses cadres. La géolocalisation reste permise à la
-     * page elle-même (bouton « me localiser » de la carte), le plein écran aussi (par défaut).
+     * page elle-même (bouton « me localiser » de la carte), le plein écran aussi (par défaut). `bluetooth` et
+     * `interest-cohort` ne sont plus reconnus par les navigateurs (avertissement à chaque page) : retirés.
      */
-    public const PERMISSIONS_POLICY = 'camera=(), microphone=(), payment=(), usb=(), serial=(), bluetooth=(), '
-        .'midi=(), accelerometer=(), gyroscope=(), magnetometer=(), geolocation=(self), interest-cohort=()';
+    public const PERMISSIONS_POLICY = 'camera=(), microphone=(), payment=(), usb=(), serial=(), '
+        .'midi=(), accelerometer=(), gyroscope=(), magnetometer=(), geolocation=(self)';
 
     /** Un an, sans includeSubDomains (les sous-domaines de l'association ne sont pas tous en HTTPS). */
     public const HSTS = 'max-age=31536000';
@@ -61,7 +62,11 @@ class SecurityHeaders
         }
 
         $header = ContentSecurityPolicy::headerName();
-        if (str_contains((string) $response->headers->get('Content-Type', 'text/html'), 'text/html') && ! $response->headers->has($header)) {
+        // Les pages /embed/* arrivent avec `frame-ancestors *` seul (AllowIframeEmbed) : politique bloquante,
+        // elles reçoivent quand même la politique complète, qui porte déjà ce `frame-ancestors *`.
+        $existing = $response->headers->get($header);
+        $unset = $existing === null || trim($existing, "; \t") === 'frame-ancestors *';
+        if (str_contains((string) $response->headers->get('Content-Type', 'text/html'), 'text/html') && $unset) {
             $response->headers->set($header, ContentSecurityPolicy::build($request, $nonce));
             if (config('csp.report')) {
                 $response->headers->set('Reporting-Endpoints', ContentSecurityPolicy::reportingEndpoints($request));

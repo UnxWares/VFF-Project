@@ -20,10 +20,10 @@ return [
             'note' => 'Entrée de 23 h 45 : à Montereau, train de messageries pris en écharpe à la bifurcation vers Melun par le rapide Paris-Modane, un mort et trente-deux blessés ; suites judiciaires (chauffeur interné, mécanicien acquitté).',
         ],
         'delpher-vaderland-1910-12-24' => [
-            'provider' => 'presse',
+            'provider' => 'delpher',
             'kind' => 'press',
             'reliability' => 'press',
-            'title' => 'Telegrammen : Spoorwegongelukken',
+            'title' => 'Telegrammen',
             'publisher' => 'Het Vaderland (Delpher, Koninklijke Bibliotheek)',
             'author' => null,
             'published' => '1910-12-24',
@@ -34,7 +34,7 @@ return [
             'note' => 'Dépêche de Paris du 24 décembre : le train 603 est entré dans le flanc du train 3830 près de Montereau, un mort et une vingtaine de blessés.',
         ],
         'delpher-maasbode-1910-12-24' => [
-            'provider' => 'presse',
+            'provider' => 'delpher',
             'kind' => 'press',
             'reliability' => 'press',
             'title' => 'Dépêches du 24 décembre',
@@ -48,7 +48,7 @@ return [
             'note' => 'Même dépêche : collision à un embranchement près de Montereau, un mort et vingt blessés.',
         ],
         'delpher-courant-1910-12-27-matin' => [
-            'provider' => 'presse',
+            'provider' => 'delpher',
             'kind' => 'press',
             'reliability' => 'press',
             'title' => 'De spoorweg-ongelukken in Frankrijk',
@@ -62,10 +62,10 @@ return [
             'note' => 'Résumé de Le Matin : accident de Montereau sur la voie de Nemours, un voyageur tué, onze blessés, dégâts matériels estimés à 300 000 francs.',
         ],
         'delpher-nederlander-1910-12-27' => [
-            'provider' => 'presse',
+            'provider' => 'delpher',
             'kind' => 'press',
             'reliability' => 'press',
-            'title' => 'Brèves de l\'étranger',
+            'title' => 'Gemengd nieuws',
             'publisher' => 'De Nederlander (Delpher, Koninklijke Bibliotheek)',
             'author' => null,
             'published' => '1910-12-27',
@@ -116,7 +116,22 @@ return [
                 'de' => 'Es handelt sich um einen von den Unfällen in Cadaujac und Arbanats, die am selben Abend auf der Strecke nach Bordeaux stattfanden, getrennten Unfall. Die Zahl der Verletzten weicht zwischen den Quellen ab (11, 20 oder 32).',
                 'sources' => ['wp-liste-1910', 'delpher-courant-1910-12-27-matin', 'delpher-nederlander-1910-12-27'],
             ],
+            [
+                'fr' => 'Le jour n\'est pas tranché entre le 23 décembre (fiche, vendredi, vers 23 h 45) et le 24 décembre (liste anglaise). Les dépêches néerlandaises sont datées de Paris le 24 décembre et rangent Montereau avec l\'accident d\'Arbanats, que la presse du 27 décembre place le vendredi (« vrijdag », le 23) ; aucun article lu ne donne le jour de Montereau lui-même ni ne dit « cette nuit ». Le 23 décembre est gardé, sans second document qui l\'établisse.',
+                'en' => 'The day is not settled between 23 December (record, Friday, at about 11.45 pm) and 24 December (English list). The Dutch dispatches are dated Paris, 24 December, and place Montereau alongside the Arbanats accident, which the press of 27 December places on the Friday ("vrijdag", the 23rd); no article read gives the day of Montereau itself or says "last night". 23 December is kept, with no second document to establish it.',
+                'de' => 'Der Tag ist nicht geklärt zwischen dem 23. Dezember (Eintrag, Freitag, gegen 23.45 Uhr) und dem 24. Dezember (englische Liste). Die niederländischen Depeschen sind auf Paris, den 24. Dezember, datiert und reihen Montereau neben den Unfall von Arbanats ein, den die Presse vom 27. Dezember auf den Freitag ("vrijdag", den 23.) legt; kein gelesener Artikel nennt den Tag von Montereau selbst oder sagt "heute nacht". Der 23. Dezember bleibt, ohne zweites Dokument, das ihn belegt.',
+                'sources' => ['wp-liste-1910', 'delpher-vaderland-1910-12-24', 'delpher-maasbode-1910-12-24', 'delpher-nederlander-1910-12-27'],
+            ],
         ],
     ],
-    'corrections' => [],
+    'corrections' => [
+        [
+            'field' => 'commune_insee',
+            'value' => '77305',
+            'sources' => ['wp-liste-1910'],
+            'fr' => 'La liste de Wikipédia place l\'accident en gare de Montereau, sur la ligne de Paris à Dijon, à la bifurcation de la ligne de Melun par Héricy : c\'est Montereau-Fault-Yonne (Seine-et-Marne), pas Montereau (Loiret), où l\'import avait placé la fiche.',
+            'en' => 'The Wikipedia list places the accident at Montereau station, on the Paris to Dijon line, at the junction with the line to Melun via Héricy: this is Montereau-Fault-Yonne (Seine-et-Marne), not Montereau (Loiret), where the import had placed the record.',
+            'de' => 'Die Wikipedia-Liste verortet den Unfall im Bahnhof Montereau an der Strecke Paris - Dijon, an der Abzweigung der Strecke nach Melun über Héricy: Das ist Montereau-Fault-Yonne (Seine-et-Marne), nicht Montereau (Loiret), wohin der Import den Datensatz gesetzt hatte.',
+        ],
+    ],
 ];

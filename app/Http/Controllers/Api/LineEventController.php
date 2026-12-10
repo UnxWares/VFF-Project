@@ -8,10 +8,12 @@ use App\Http\Resources\LineEventDetailResource;
 use App\Http\Resources\LineEventResource;
 use App\Models\LineEvent;
 use App\Services\Api\LineEventQuery;
+use App\Support\RedistributableDates;
 use Dedoc\Scramble\Attributes\Group;
 use Dedoc\Scramble\Attributes\PathParameter;
 use Dedoc\Scramble\Attributes\QueryParameter;
 use Dedoc\Scramble\Attributes\Response as ApiResponse;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 
 #[Group('Événements', 'Les événements datés du réseau : ouvertures, fermetures, électrifications, déposes… de toutes les lignes, et la chronologie des gares, avec la source et la licence de chaque événement.', weight: 5)]
@@ -78,7 +80,7 @@ class LineEventController extends Controller
      */
     #[QueryParameter('line', 'Identifiant (slug) de la ligne, tel que renvoyé par la recherche (ex. `rfn-420000`). Une ligne inconnue donne HTTP 422.', type: 'string', example: 'rfn-447000')]
     #[QueryParameter('type', "Type d'événement : `opening`, `closure`, `reopening`, `opening_passenger`, `closure_passenger`, `reopening_passenger`, `opening_freight`, `closure_freight`, `reopening_freight`, `electrification`, `modernization`, `dismantling`, `conversion`, `concession`, `concession_end`, `declassification`, `heritage_start`, `heritage_end`, `accident`, `other`. Une autre valeur donne HTTP 422.", type: 'string', example: 'closure_passenger')]
-    #[QueryParameter('source', "Provenance de l'événement, 64 caractères au plus : `wikipedia`, `wikipedia-reseaux`, `wikidata`, `ohm`, `lignes-oubliees`, `archeoferroviaire`, `argentanwebferro`, `osm`, `heritage`, `estimation-reseau`, `manual`… Une valeur sans événement donne une liste vide.", type: 'string', example: 'wikipedia')]
+    #[QueryParameter('source', "Provenance de l'événement, 64 caractères au plus : `wikipedia`, `wikipedia-reseaux`, `wikidata`, `ohm`, `lignes-oubliees`, `argentanwebferro`, `osm`, `heritage`, `estimation-reseau`, `manual`… Une valeur sans événement donne une liste vide.", type: 'string', example: 'wikipedia')]
     #[QueryParameter('department', 'Code INSEE du département (`01` à `95`, `2A`, `2B`, `971` à `976`) : lignes citant ce département ou y desservant une gare. Les minuscules sont acceptées (`2a`). Un autre code donne HTTP 422.', type: 'string', example: '29')]
     #[QueryParameter('region', 'Code INSEE de la région (`11`, `24`, `27`, `28`, `32`, `44`, `52`, `53`, `75`, `76`, `84`, `93`, `94`, outre-mer `01` à `06`) : lignes citant l\'un de ses départements ou y desservant une gare. Un autre code donne HTTP 422. Liste avec les noms : `/regions`.', type: 'string', example: '53')]
     #[QueryParameter('from', 'Début de la période, bornes incluses : une année (`1930`, soit le 1er janvier) ou une date (`1930-06-15`). Toute autre forme, ou une date inexistante (`1930-02-31`), donne HTTP 422.', type: 'string', example: '1930')]
@@ -164,6 +166,10 @@ class LineEventController extends Controller
     #[ApiResponse(429, ErrorExamples::TOO_MANY_REQUESTS, examples: [ErrorExamples::TOO_MANY_REQUESTS_BODY])]
     public function show(LineEvent $event): JsonResponse
     {
+        // Événement sans source redistribuable : inconnu hors du site, comme un identifiant absent.
+        if (! app(RedistributableDates::class)->servesLineEvent($event->source, $event->source_url, $event->source_quote)) {
+            throw (new ModelNotFoundException)->setModel(LineEvent::class, [$event->getKey()]);
+        }
         $event->load('line:id,slug,code,name');
 
         return LineEventDetailResource::make($event)->response()->header('Cache-Control', 'public, max-age=300');

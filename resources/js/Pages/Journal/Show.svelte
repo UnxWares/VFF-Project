@@ -1,5 +1,6 @@
 <script>
     import { Link, router } from '@inertiajs/svelte';
+    import { commonsSrc } from '$lib/commonsImage.js';
     import Layout from '$components/Layout.svelte';
     import SheetHero from '$components/Sheet/SheetHero.svelte';
     import SheetToc from '$components/Sheet/SheetToc.svelte';
@@ -13,7 +14,7 @@
      * Article du journal de bord (`/journal/{slug}`, JournalController::show). Le texte arrive déjà
      * rendu en HTML par le serveur (App\Services\Journal\JournalRenderer : HTML écrit dans le Markdown
      * échappé, liens vers les fiches résolus, liens externes signalés) ; la page pose le bandeau,
-     * le sommaire collant (titres de niveau 2), la photo et son crédit, la mention de lien d'intérêts
+     * le sommaire collant (titres de niveau 2), la photo et son crédit, la mention d'engagement
      * quand l'article en a une, les fiches citées et la licence du texte.
      *
      * Traduction absente : le texte français est servi (`article.lang` = fr), signalé en tête et
@@ -122,7 +123,7 @@
                         style:--ratio="{image.width} / {image.height}"
                     >
                         <img
-                            src={image.src}
+                            src={commonsSrc(image.src)}
                             alt={image.alt}
                             width={image.width}
                             height={image.height}
@@ -289,11 +290,13 @@
         line-height: 0;
     }
     /* Cible de 24 px au moins (rembourrage), presque sans écarter le chiffre du mot qui précède
-       (marges négatives). */
+       (marges négatives). Souligné : l'appel se distingue du texte voisin autrement que par la couleur
+       (2,63:1 seulement, RGAA 10.6). */
     .journal-prose :global(.footnote-ref) {
         padding: 4px 9px;
         margin: -4px -7px;
-        text-decoration: none;
+        text-decoration: underline;
+        text-underline-offset: 3px;
         font-variant-numeric: tabular-nums;
     }
     .journal-prose :global(sup[id]),

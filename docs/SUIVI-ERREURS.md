@@ -1,14 +1,14 @@
 # Suivi des erreurs et de la disponibilité
 
 Ce que l'application fournit pour être surveillée, et comment brancher les outils auto-hébergés d'UnxWares
-(GlitchTip ou Bugsink pour les erreurs, Uptime Kuma pour la disponibilité). Rien ne dépend d'eux : sans outil,
+(GlitchTip ou Bugsink pour les erreurs, Kener pour la disponibilité ; hébergement et sondes dans `docs/SUIVI-PRODUCTION.md`). Rien ne dépend d'eux : sans outil,
 l'application écrit ses erreurs dans des journaux et répond à `/up` et `/up/details`.
 
 ## Ce qui est en place dans l'application
 
 | Besoin | Mécanisme | Réglage |
 | --- | --- | --- |
-| Le site répond-il ? | `GET /up` (sonde simple de Laravel) | aucun |
+| Le site répond-il ? | `GET /up` (texte brut « OK », sans ressource extérieure) | aucun |
 | Tout va-t-il bien ? | `GET /up/details` (JSON) | `HEALTH_TOKEN` |
 | Erreurs du serveur | `sentry/sentry-laravel`, inactif sans adresse DSN (`config/sentry.php`) | `SENTRY_LARAVEL_DSN` |
 | Erreurs du serveur en fichier | canal de journal `json-errors` (`storage/logs/errors.json.log`, 30 jours) | `LOG_STACK=daily,json-errors` |
@@ -35,16 +35,10 @@ plus de 50 échecs, moins de 1024 Mo libres, calcul de l'ère de plus de 48 h ; 
 ne répond pas, **401** si le jeton manque, **429** au-delà du débit. La réponse ne contient jamais de chemin, de nom de
 machine, de message d'erreur ni de donnée de compte.
 
-## Brancher Uptime Kuma
+## Brancher Kener
 
-1. Installer Uptime Kuma sur l'infrastructure d'UnxWares (image `louislam/uptime-kuma`, derrière le même reverse proxy,
-   sur un sous-domaine privé de `vff-project.org`).
-2. Générer un jeton long (`openssl rand -hex 32`), le poser dans `HEALTH_TOKEN` côté VFF.
-3. Moniteur « HTTP(s) - Mots-clés » sur `https://vff-project.org/up/details`, en-tête
-   `Authorization: Bearer <jeton>`, mot-clé `"status":"ok"`, intervalle 60 s, 3 tentatives. Un moniteur de type
-   « HTTP(s) » simple sur `/up` sert de sonde de secours.
-4. Alerte par courriel ou par le canal d'équipe auto-hébergé ; pas de service tiers américain.
-5. Page d'état publique facultative, fournie par Uptime Kuma lui-même.
+Voir `docs/SUIVI-PRODUCTION.md` (sondes sur `/up`, `/up/details` avec `HEALTH_TOKEN`, l'API, les tuiles et le fond de
+carte ; alertes et incidents). Côté VFF : générer un jeton long (`openssl rand -hex 32`), le poser dans `HEALTH_TOKEN`.
 
 ## Brancher GlitchTip ou Bugsink (erreurs du serveur)
 
@@ -67,18 +61,21 @@ lisible par n'importe quel collecteur de journaux auto-hébergé (Loki, Vector).
 `POST /api/client-errors`. Cinq envois au plus par page chargée, chaque erreur une seule fois, échantillonnage par
 `VITE_CLIENT_ERRORS_SAMPLE_RATE` (défaut 1). Côté serveur : corps de 8 Ko au plus, 10 envois par minute et par adresse IP,
 réponse toujours vide (204, ou 429 au-delà du débit). Le contrôleur ne garde que le type, le message (300 caractères,
-adresses électroniques et longs jetons remplacés), l'adresse de la page et du script sans requête, la ligne, la colonne,
-dix lignes de pile et la version. Les lignes se lisent dans `storage/logs/client-errors-AAAA-MM-JJ.log`. Si un jour le SDK
+adresses électroniques et longs jetons remplacés), l'adresse de la page et du script sans requête (un segment de chemin
+de 32 caractères ou plus, comme le jeton de `/reset-password/…`, devient `[token]`), la ligne, la colonne (entiers positifs,
+sinon vides), dix lignes de pile et la version. Les lignes se lisent dans `storage/logs/client-errors-AAAA-MM-JJ.log`. Si un jour le SDK
 navigateur de l'outil est préféré, il suffit de le charger à la place de ce petit guetteur, avec les mêmes règles.
 
 ## Ce qui est envoyé, ce qui ne l'est jamais
 
 Envoyé à l'outil de suivi (seulement si l'adresse DSN est renseignée) : type, message et pile de l'erreur, méthode et
-chemin de la page (sans paramètres), version, environnement. Les messages d'erreur de base de données sont coupés avant la
+chemin de la page (sans paramètres, jeton du chemin remplacé par `[token]`), version, environnement. Les messages d'erreur de base de données sont coupés avant la
 requête SQL et ses valeurs.
 
 Jamais envoyé, retiré par `App\Support\Monitoring\SentryScrubber` en plus de `send_default_pii = false` : adresse IP,
-compte, cookies, en-têtes, corps et paramètres de la requête, nom de la machine, contexte du système, étiquettes,
+compte, cookies, en-têtes, corps et paramètres de la requête, arguments des fonctions de la pile d'appels (un mot de
+passe passé à une fonction y figurerait quand `zend.exception_ignore_args` est désactivé), nom de la machine, contexte
+du système, étiquettes,
 fil d'actions (requêtes SQL, journaux, cache, appels sortants), traces de performance, profils. Les exceptions de routine
 (page introuvable, validation, authentification, trop de requêtes) ne sont pas envoyées.
 
@@ -88,7 +85,9 @@ vff:notify-legal-change`).
 
 ## Ce qui reste pour l'hébergement
 
-- Installer Uptime Kuma et GlitchTip ou Bugsink sur l'infrastructure d'UnxWares (ressources, sauvegardes, accès).
+Dans l'ordre, avec les commandes : `docs/MISE-EN-PRODUCTION.md` (étapes 10, 11 et 17).
+
+- Installer Kener et GlitchTip (ou Bugsink) sur l'infrastructure d'UnxWares (ressources, sauvegardes, accès).
 - Poser `HEALTH_TOKEN`, `SENTRY_LARAVEL_DSN`, `APP_VERSION` en production et configurer les moniteurs et alertes.
 - Choisir l'outil d'alerte (courriel, canal d'équipe auto-hébergé).
 - Faire tourner le planificateur et un travailleur de file sur le serveur (sinon `queue` reste à zéro sans signification).

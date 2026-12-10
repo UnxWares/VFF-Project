@@ -1,15 +1,24 @@
 <?php
 
+use App\Http\Controllers\AerialImageController;
 use App\Http\Controllers\BasemapArchiveController;
+use App\Http\Controllers\CommonsImageController;
 use App\Http\Controllers\HealthController;
+use App\Http\Controllers\JournalController;
 use App\Http\Controllers\LinePortionsController;
+use App\Http\Controllers\MaterialMapController;
+use App\Http\Controllers\SitemapController;
 use App\Http\Controllers\TranslationsController;
 use App\Http\Middleware\AllowIframeEmbed;
 use App\Http\Middleware\ApiLocale;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\EnsureAccountNotSuspended;
+use App\Http\Middleware\EnsureRealtimeEnabled;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\MarkOfflineReadable;
+use App\Http\Middleware\RedirectMergedStationSlug;
+use App\Http\Middleware\RedirectRetiredLineSlug;
+use App\Http\Middleware\RequirePrivateBroadcastChannel;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\SetLocale;
 use App\Http\Middleware\TrackLastSeen;
@@ -19,20 +28,23 @@ use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Foundation\Events\DiagnosingHealth;
 use Illuminate\Http\Middleware\AddLinkHeadersForPreloadedAssets;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 use Sentry\Laravel\Integration;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
         api: __DIR__.'/../routes/api.php',
         commands: __DIR__.'/../routes/console.php',
-        health: '/up',
         // Dictionnaire de l'interface d'une langue, hors du groupe web (ni session ni cookie) : la même
         // réponse pour tous, gardée en cache par le navigateur (App\Http\Controllers\TranslationsController).
         then: function (): void {
@@ -48,12 +60,49 @@ return Application::configure(basePath: dirname(__DIR__))
             // cookie et gardé en cache par le navigateur (App\Http\Controllers\LinePortionsController).
             // État détaillé pour un moniteur de disponibilité (Uptime Kuma), jeton HEALTH_TOKEN, sans session
             // (App\Http\Controllers\HealthController). `/up` reste la sonde simple de Laravel.
+            // `/up` : sonde simple, texte brut sans ressource extérieure (la page de santé par défaut de Laravel
+            // charge Tailwind et des polices depuis des CDN que la CSP n'autorise pas). Comme celle de Laravel,
+            // elle déclenche DiagnosingHealth ; en maintenance, le noyau répond 503 avant d'arriver ici.
+            Route::middleware('web')->get('/up', function (): Response {
+                Event::dispatch(new DiagnosingHealth);
+
+                return response('OK', 200, ['Content-Type' => 'text/plain; charset=UTF-8']);
+            })->name('health.up');
             Route::get('/up/details', HealthController::class)->middleware('throttle:health')->name('health.details');
             Route::get('/lines/{slug}/portions/{version}.json', LinePortionsController::class)
                 ->where(['slug' => '[a-z0-9-]{1,100}', 'version' => LinePortionsController::VERSION_PATTERN])
                 ->name('lines.portions');
+            // Carte des lignes d'une fiche de matériel : tracé allégé et dates, lus par la page quand la carte
+            // s'affiche, sans session ni cookie (App\Http\Controllers\MaterialMapController). Elle dessine aussi les
+            // tracés non redistribuables et son premier calcul lit tous les tronçons des lignes de la série : débit
+            // limité comme les itinéraires de /maps/route et les tuiles.
+            Route::get('/materials/{slug}/map.json', MaterialMapController::class)
+                ->where('slug', '[a-z0-9-]{1,255}')
+                ->middleware('throttle:public-api')
+                ->name('materials.map');
+            // Flux du journal et plans du site : publics, en cache, donc sans session ni cookie (hors du groupe
+            // web). La langue des flux vient de `?lang=` puis d'Accept-Language (`Vary`).
+            Route::get('/journal/atom.xml', [JournalController::class, 'atom'])->name('journal.atom');
+            Route::get('/journal/rss.xml', [JournalController::class, 'rss'])->name('journal.rss');
+            Route::get('/journal/sitemap.xml', [JournalController::class, 'sitemap'])->name('journal.sitemap');
+            Route::get('/sitemap.xml', [SitemapController::class, 'index'])->name('sitemap');
+            Route::get('/sitemap-{family}-{page}.xml', [SitemapController::class, 'family'])
+                ->where(['family' => '[a-z]+', 'page' => '[0-9]{1,4}'])->name('sitemap.family');
+            // Relais des vignettes de Wikimedia Commons (config commons_proxy, désactivé par défaut : 404), sans
+            // session ni cookie. Le chemin est relu brut et filtré par App\Support\Media\CommonsImagePath.
+            Route::get('/media/commons/{path}', CommonsImageController::class)
+                ->where('path', '.+')
+                ->name('media.commons');
+            // Vues aériennes historiques des gares (IGN, Licence Ouverte 2.0), sans session ni cookie : emprise tirée
+            // de la seule position de la gare en base (App\Services\Media\Aerial\AerialImages).
+            Route::get('/media/aerial/{station}/{period}.jpg', AerialImageController::class)
+                ->where(['station' => '[a-z0-9-]{1,120}', 'period' => '\d{4}-\d{4}'])
+                ->name('media.aerial');
         },
     )
+    // Temps réel (config/realtime.php) : autorisation des canaux privés par /broadcasting/auth, pour un
+    // membre connecté au site, canaux privés seulement ; introuvable (404) tant que le temps réel est désactivé.
+    ->withBroadcasting(__DIR__.'/../routes/channels.php', ['middleware' => ['web', EnsureRealtimeEnabled::class, 'auth', RequirePrivateBroadcastChannel::class]])
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->web(append: [
             SetLocale::class,
@@ -63,6 +112,8 @@ return Application::configure(basePath: dirname(__DIR__))
             TrackLastSeen::class,
             // Pages publiques qu'un visiteur non connecté peut relire hors ligne (service worker).
             MarkOfflineReadable::class,
+            // `?line=` portant l'ancien slug d'une ligne renommée : 301 vers le nouveau.
+            RedirectRetiredLineSlug::class,
         ]);
         // X-Frame-Options (sauf /embed/*), nosniff, Referrer-Policy, Permissions-Policy, HSTS. Dans la pile
         // globale pour couvrir toutes les familles de réponses (web, API, GraphQL, MCP, dictionnaires, fond
@@ -70,7 +121,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->prepend(SecurityHeaders::class);
 
         // API publique : erreurs de validation en anglais (pas de langue de page).
-        $middleware->api(prepend: [ApiLocale::class]);
+        $middleware->api(prepend: [ApiLocale::class], append: [RedirectRetiredLineSlug::class]);
 
         // `theme` est posé côté client en JS (clair) pour que le toggle clair/
         // sombre soit instantané sans appel serveur. `locale` est désormais
@@ -98,6 +149,13 @@ return Application::configure(basePath: dirname(__DIR__))
         // Accept : sans cela, un paramètre invalide sans `Accept: application/json` redirigeait vers l'accueil.
         // Les pages web, /graphql et /mcp ne sont pas concernés.
         $exceptions->shouldRenderJsonWhen(fn (Request $request, Throwable $e): bool => $request->is('api/*') || $request->expectsJson());
+
+        // Fiche de ligne demandée sous un ancien slug (database/data/line_slug_redirects.php) : 301 vers la
+        // même adresse sous le nouveau, pour le site, l'API et le tracé de la carte, au lieu du 404.
+        $exceptions->render(fn (NotFoundHttpException $e, Request $request) => RedirectRetiredLineSlug::fromMissingLine($e, $request));
+        // Gare demandée sous l'ancien slug d'une fiche fusionnée (table station_redirects) : 301 vers la même adresse
+        // sous le slug de la fiche gardée (API : fiche, médias, horaires…).
+        $exceptions->render(fn (NotFoundHttpException $e, Request $request) => RedirectMergedStationSlug::fromMissingStation($e, $request));
 
         // Page d'erreur d'une URL inconnue (404) ou d'une méthode non autorisée (405) :
         // aucune route n'a été trouvée, le groupe web (SetLocale) n'a pas tourné.

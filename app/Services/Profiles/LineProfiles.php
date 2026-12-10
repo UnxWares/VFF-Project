@@ -31,6 +31,49 @@ final readonly class LineProfiles
     }
 
     /**
+     * Pourquoi la ligne n'a pas de profil (section « Profil en long » de la fiche, erreur 404 de
+     * l'API, outil MCP) : null quand elle en a un. Mêmes règles que LineProfileBuilder::compute(),
+     * en une requête et sans appeler l'IGN : `no_trace` (ni tracé de référence ni tronçon hors voies
+     * de service), `outside_france` (aucun point du tracé, pris tous les 100 m comme le profil, dans
+     * une commune française : ni la BD TOPO ni le RGE ALTI n'y donnent d'altitude), `not_computed`
+     * (calcul possible, pas encore fait).
+     *
+     * @return array{reason: 'no_trace'|'outside_france'|'not_computed'}|null
+     */
+    public function unavailable(Line $line): ?array
+    {
+        $row = DB::selectOne(
+            <<<'SQL'
+            WITH parts AS (
+                SELECT (ST_Dump(geom)).geom AS g FROM line_reference_parts WHERE line_id = :a
+                UNION ALL
+                SELECT geom FROM line_segments
+                WHERE line_id = :b AND status <> 'service_track'
+                  AND NOT EXISTS (SELECT 1 FROM line_reference_parts WHERE line_id = :c)
+            )
+            SELECT EXISTS (SELECT 1 FROM line_profiles WHERE line_id = :d) AS has_profile,
+                   EXISTS (SELECT 1 FROM parts) AS has_trace,
+                   EXISTS (
+                       SELECT 1 FROM parts p
+                       CROSS JOIN LATERAL (
+                           SELECT (ST_DumpPoints(ST_LineInterpolatePoints(
+                               p.g, LEAST(1.0, 100.0 / GREATEST(ST_Length(p.g::geography), 100.0)), true))).geom AS pt
+                       ) s
+                       WHERE EXISTS (SELECT 1 FROM commune_contours c WHERE ST_Intersects(c.geom, s.pt))
+                   ) AS in_france
+            SQL,
+            ['a' => $line->id, 'b' => $line->id, 'c' => $line->id, 'd' => $line->id],
+        );
+
+        return match (true) {
+            (bool) $row->has_profile => null,
+            ! $row->has_trace => ['reason' => 'no_trace'],
+            ! $row->in_france => ['reason' => 'outside_france'],
+            default => ['reason' => 'not_computed'],
+        };
+    }
+
+    /**
      * Méthode des dénivelés cumulés, rendue avec chaque profil : hystérésis (une variation de moins
      * de `threshold_m` n'est pas comptée), après une moyenne glissante de `terrain_smoothing_m`
      * appliquée aux seules altitudes du terrain (ProfileStats::TERRAIN_SMOOTHING_M).
@@ -57,13 +100,20 @@ final readonly class LineProfiles
      *         climb_method: array{method: string, threshold_m: float, terrain_smoothing_m: float}},
      *     rack: array{system: string, extent: string|null, max_grade_permil: int, braking_only: bool,
      *         source: array{provider: string, title: string, url: string, license: string}}|null,
-     *     sourced_grade: array{max_grade_permil: float, source: array{provider: string, title: string, url: string, license: string}}|null,
+     *     sourced_grade: array{max_grade_permil: float, covered_share: float|null, source: array{provider: string, title: string, url: string, license: string, attribution: string}}|null,
+     *     sourced_grade_compared: array{max_grade_permil: float, covered_share: float|null, difference_permil: float, source: array{provider: string, title: string, url: string, license: string, attribution: string}}|null,
      *     points: list<array{0: int, 1: float|null, 2: int|null}>,
      *     structures: list<array{from_m: int, to_m: int, kind: string}>,
-     *     altitude_sources: array{bdtopo: int, rge_alti: int, interpolated: int, missing: int},
+     *     altitude_sources: array{bdtopo: int, rge_alti: int, rge_track: int, interpolated: int, missing: int},
      *     gaps: list<array{from_m: int, to_m: int}>,
      *     branches: list<array{from_m: int, to_m: int}>,
+     *     trace_holes: array{count: int, length_m: int, share: float|null, ranges: list<array{from_m: int, to_m: int}>},
      *     terrain_ranges: list<array{from_m: int, to_m: int}>,
+     *     track_estimate_ranges: list<array{from_m: int, to_m: int}>,
+     *     track_estimate: array{method: string, calibrated_on: string, reference: string, step_m: int,
+     *         accuracy: list<array{trace_offset_m: int, points: int, median_m: float, p90_m: float, p99_m: float,
+     *             under_1m_share: float, under_2m_share: float, grade_1km_p90_permil: float, grade_1km_within_1_permil_share: float}>,
+     *         bridges: array{points: int, median_m: float, p90_m: float}}|null,
      *     stations: list<array{slug: string, name: string, distance_m: int, altitude_m: float|null, pk_m: int|null, status?: string, offset_m?: int}>,
      *     computed_at: string,
      *     provenance: array{provider: ?string, name: ?string, license: ?string, license_status: ?string}
@@ -85,13 +135,20 @@ final readonly class LineProfiles
      *         climb_method: array{method: string, threshold_m: float, terrain_smoothing_m: float}},
      *     rack: array{system: string, extent: string|null, max_grade_permil: int, braking_only: bool,
      *         source: array{provider: string, title: string, url: string, license: string}}|null,
-     *     sourced_grade: array{max_grade_permil: float, source: array{provider: string, title: string, url: string, license: string}}|null,
+     *     sourced_grade: array{max_grade_permil: float, covered_share: float|null, source: array{provider: string, title: string, url: string, license: string, attribution: string}}|null,
+     *     sourced_grade_compared: array{max_grade_permil: float, covered_share: float|null, difference_permil: float, source: array{provider: string, title: string, url: string, license: string, attribution: string}}|null,
      *     points: list<array{0: int, 1: float|null, 2: int|null}>,
      *     structures: list<array{from_m: int, to_m: int, kind: string}>,
-     *     altitude_sources: array{bdtopo: int, rge_alti: int, interpolated: int, missing: int},
+     *     altitude_sources: array{bdtopo: int, rge_alti: int, rge_track: int, interpolated: int, missing: int},
      *     gaps: list<array{from_m: int, to_m: int}>,
      *     branches: list<array{from_m: int, to_m: int}>,
+     *     trace_holes: array{count: int, length_m: int, share: float|null, ranges: list<array{from_m: int, to_m: int}>},
      *     terrain_ranges: list<array{from_m: int, to_m: int}>,
+     *     track_estimate_ranges: list<array{from_m: int, to_m: int}>,
+     *     track_estimate: array{method: string, calibrated_on: string, reference: string, step_m: int,
+     *         accuracy: list<array{trace_offset_m: int, points: int, median_m: float, p90_m: float, p99_m: float,
+     *             under_1m_share: float, under_2m_share: float, grade_1km_p90_permil: float, grade_1km_within_1_permil_share: float}>,
+     *         bridges: array{points: int, median_m: float, p90_m: float}}|null,
      *     stations: list<array{slug: string, name: string, distance_m: int, altitude_m: float|null, pk_m: int|null, status?: string, offset_m?: int}>,
      *     computed_at: string,
      *     provenance: array{provider: ?string, name: ?string, license: ?string, license_status: ?string}
@@ -100,6 +157,17 @@ final readonly class LineProfiles
     public function present(LineProfile $profile, ?int $maxPoints = null): array
     {
         $points = self::compactPoints($profile);
+        // Profils calculés sans l'estimation de la voie : `rge_track` vaut 0, même forme partout.
+        // Profil enregistré à la main (essais, imports) : une origine absente compte pour 0.
+        /** @var array<string, int> $stored */
+        $stored = $profile->altitude_sources;
+        $sources = [
+            'bdtopo' => $stored['bdtopo'] ?? 0,
+            'rge_alti' => $stored['rge_alti'] ?? 0,
+            TrackFromTerrain::SOURCE => $stored[TrackFromTerrain::SOURCE] ?? 0,
+            'interpolated' => $stored['interpolated'] ?? 0,
+            'missing' => $stored['missing'] ?? 0,
+        ];
 
         return [
             'basis' => $profile->era_id === null ? 'reference' : 'era',
@@ -125,12 +193,19 @@ final readonly class LineProfiles
             'rack' => RackRailways::present($profile->line->slug),
             // Déclivité d'une source écrite, seulement quand la mesure n'est pas publiée (SourcedGrades).
             'sourced_grade' => SourcedGrades::present($profile->line->slug, $profile->max_grade_withheld),
+            // Mesure publiée : la source est donnée à côté, avec l'écart, jamais à la place.
+            'sourced_grade_compared' => SourcedGrades::compare($profile->line->slug, $profile->max_grade_permil, $profile->max_grade_withheld),
             'points' => $maxPoints === null ? $points : self::downsample($points, $maxPoints, $profile->gaps),
             'structures' => $profile->structures,
-            'altitude_sources' => $profile->altitude_sources,
+            'altitude_sources' => $sources,
             'gaps' => $profile->gaps,
             'branches' => $profile->branches ?? [],
+            // Vrais manques du tracé de référence (trous des embranchements exclus) : nombre, longueur, part.
+            'trace_holes' => ProfileContinuity::summary($profile->gaps, $profile->branches ?? [], $profile->covered_m),
             'terrain_ranges' => $this->terrainRanges($profile),
+            'track_estimate_ranges' => $sources[TrackFromTerrain::SOURCE] > 0 ? $this->terrainRanges($profile, TrackFromTerrain::SOURCE) : [],
+            // Méthode et erreur mesurée de l'altitude de la voie estimée, quand le profil en a.
+            'track_estimate' => $sources[TrackFromTerrain::SOURCE] > 0 ? TrackFromTerrain::method() : null,
             'stations' => $profile->stations,
             'computed_at' => $profile->computed_at->toIso8601String(),
             'provenance' => $this->provenance->for('line_profiles', $profile->source),
@@ -215,11 +290,12 @@ final readonly class LineProfiles
 
     /**
      * Parties du parcours dont l'altitude vient du terrain (RGE ALTI) et non de la voie : suites de
-     * points consécutifs `rge_alti` dans le même morceau, en distances.
+     * points consécutifs `rge_alti` dans le même morceau, en distances. Avec `$source` =
+     * `rge_track` : parties à l'altitude de la voie estimée d'après le terrain.
      *
      * @return list<array{from_m: int, to_m: int}>
      */
-    public function terrainRanges(LineProfile $profile): array
+    public function terrainRanges(LineProfile $profile, string $source = 'rge_alti'): array
     {
         $rows = DB::select(
             'SELECT distance_m, source, piece FROM line_profile_points WHERE line_profile_id = ? ORDER BY seq',
@@ -229,7 +305,7 @@ final readonly class LineProfiles
         $open = null;
         $prev = null;
         foreach ($rows as $r) {
-            $terrain = $r->source === 'rge_alti';
+            $terrain = $r->source === $source;
             if ($open !== null && (! $terrain || $r->piece !== $prev->piece)) {
                 $ranges[] = ['from_m' => $open, 'to_m' => (int) $prev->distance_m];
                 $open = null;

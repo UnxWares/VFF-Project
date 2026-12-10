@@ -26,6 +26,7 @@ return [
     ['key' => 'wikipedia:fr:1872-07-20-alsace-lorraine-11df6cfb', 'from' => '1872-07-20-maubeuge', 'slug' => '1872-07-20-dannemarie', 'reason' => 'commune corrigée d\'après les documents du contexte'],
     ['key' => 'wikipedia:fr:1873-07-22-bressuire-9d3bab97', 'from' => '1873-07-22-bressuire', 'slug' => '1873-07-22-chinon', 'reason' => 'commune corrigée d\'après les documents du contexte'],
     ['key' => 'wikipedia:fr:1874-04-04-dijon-7c92b1c5', 'from' => '1874-04-04-dijon', 'slug' => '1874-04-04-perrigny-les-dijon', 'reason' => 'commune corrigée d\'après les documents du contexte'],
+    ['key' => 'wikipedia:fr:1878-07-12-saint-malo-c981df86', 'from' => '1878-07-12-saint-malo', 'slug' => '1878-07-12-saint-aubin-des-landes', 'reason' => 'commune corrigée d\'après les documents du contexte'],
     ['key' => 'wikipedia:fr:1879-12-05-avricourt-93e8eb31', 'from' => '1879-12-05-avricourt', 'slug' => '1879-12-05-bondy', 'reason' => 'commune corrigée d\'après les documents du contexte'],
     ['key' => 'wikipedia:fr:1881-01-09-mezy-e6ecf929', 'from' => '1881-01-09-epernay', 'slug' => '1881-01-09-mezy-moulins', 'reason' => 'commune corrigée d\'après les documents du contexte'],
     ['key' => 'wikipedia:fr:1881-08-27-trayas-9afb5ad1', 'from' => '1881-08-27-saint-raphael', 'slug' => '1881-08-28-saint-raphael', 'reason' => 'date corrigée d\'après les documents du contexte'],
@@ -94,4 +95,10 @@ return [
     ['key' => 'wikipedia:fr:1900-05-30-saint-petersbourg-a78cd435', 'from' => '1900-05-30-tergnier', 'slug' => '1900-05-30-jussy', 'reason' => 'commune corrigée d\'après les documents du contexte'],
     ['key' => 'wikipedia:fr:1920-09-19-arles-sur-tech-1d17bab1', 'from' => '1920-09-19-arles-sur-tech', 'slug' => '1920-09-19-amelie-les-bains-palalda', 'reason' => 'commune corrigée d\'après les documents du contexte'],
     ['key' => 'wikipedia:fr:1935-07-01-loudun-94ace121', 'from' => '1935-07-01-loudun', 'slug' => '1935-07-01-cernay', 'reason' => 'commune corrigée d\'après les documents du contexte'],
+    ['key' => 'wikipedia:fr:1910-09-20-la-faloise-296562e4', 'from' => '1910-09-20-breteuil', 'slug' => '1910-09-20-la-faloise', 'reason' => 'commune corrigée d\'après les documents du contexte'],
+    ['key' => 'bea-tt:2015-12-02-laroche-migennes-f', 'from' => '2015-12-02-migennes', 'slug' => '2015-12-01-migennes', 'reason' => 'date corrigée d\'après les documents du contexte'],
+    ['key' => 'bea-tt:2024-01-18-saint-florentin-vergigny-f', 'from' => '2024-01-18-saint-florentin', 'slug' => '2024-01-17-vergigny', 'reason' => 'date et commune corrigées d\'après les documents du contexte'],
+    ['key' => 'wikipedia:fr:1924-03-23-benestroff-bdacf5e5', 'from' => '1924-03-23-benestroff', 'slug' => '1924-03-24-benestroff', 'reason' => 'date corrigée d\'après les documents du contexte'],
+    ['key' => 'wikipedia:fr:1938-04-24-noyant-a7e102fc', 'from' => '1938-04-24-noyant', 'slug' => '1938-04-25-noyant', 'reason' => 'date corrigée d\'après les documents du contexte'],
+    ['key' => 'wikipedia:fr:1924-07-11-vitry-la-ville-57bcb09c', 'from' => '1924-07-11-vitry-la-ville', 'slug' => '1924-07-12-vitry-la-ville', 'reason' => 'date corrigée d\'après les documents du contexte'],
 ];

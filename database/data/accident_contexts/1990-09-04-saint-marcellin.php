@@ -6,11 +6,11 @@ return [
     'checked_on' => '2026-11-21',
     'sources' => [
         'presse-marcellin' => [
-            'provider' => 'presse',
+            'provider' => 'delpher',
             'kind' => 'press',
             'reliability' => 'press',
             'title' => 'Frans treinongeluk met slachtoffers',
-            'publisher' => 'Presse néerlandaise (Delpher)',
+            'publisher' => 'Presse néerlandaise numérisée (Delpher, Koninklijke Bibliotheek)',
             'author' => null,
             'published' => '1990-09-05',
             'locator' => null,
@@ -18,6 +18,7 @@ return [
             'access' => 'open',
             'consulted_on' => '2026-11-21',
             'note' => 'Presse néerlandaise numérisée par la Koninklijke Bibliotheek (Delpher).',
+            'facts' => ['date' => '1990-09-04', 'commune_insee' => '38416', 'deaths' => 1],
         ],
         'wp-liste-1990' => [
             'provider' => 'wikipedia',

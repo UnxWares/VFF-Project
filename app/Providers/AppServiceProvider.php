@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Http\Requests\Api\AccidentMapRequest;
+use App\Http\Requests\Api\AccidentStatisticsRequest;
 use App\Http\Requests\Api\EraTileRequest;
 use App\Http\Requests\Api\ListAccidentsRequest;
 use App\Http\Requests\Api\ListLevelCrossingsRequest;
@@ -13,6 +14,7 @@ use App\Http\Requests\Api\ListMaterialsRequest;
 use App\Http\Requests\Api\ListMediaRequest;
 use App\Http\Requests\Api\ListStationEventsRequest;
 use App\Http\Requests\Api\ListStationsRequest;
+use App\Http\Requests\Api\MaterialTimelineRequest;
 use App\Models\User;
 use App\Services\Api\AccidentQuery;
 use App\Services\Api\LineDirectoryQuery;
@@ -24,6 +26,10 @@ use App\Services\Api\StationDirectoryQuery;
 use App\Services\Api\StationEventQuery;
 use App\Services\Contributions\ContributionLimits;
 use App\Services\Reputation\ReputationLevels;
+use App\Services\TrackLayout\OsmTrackLayoutSource;
+use App\Services\TrackLayout\RinfTrackLayoutSource;
+use App\Services\TrackLayout\TrackLayout;
+use App\Services\TrackLayout\VffTrackLayoutSource;
 use App\Support\ApiAuthDocumentation;
 use App\Support\ApiCodeSamples;
 use App\Support\DatabaseGuard;
@@ -33,6 +39,7 @@ use Dedoc\Scramble\Support\OperationExtensions\ParameterExtractor\FormRequestPar
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Events\ConnectionEstablished;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
@@ -42,6 +49,12 @@ use Laravel\Sanctum\Sanctum;
 
 class AppServiceProvider extends ServiceProvider
 {
+    /**
+     * Plus grand numéro de page des listes paginées (`?page=`) : au-delà, (page - 1) × taille de page ne tient
+     * plus dans un entier et le décalage SQL levait une erreur 500. Même borne que l'API REST (`page` 1 à 1 000 000).
+     */
+    public const MAX_PAGE = 1_000_000;
+
     public function register(): void
     {
         // Registre des droits des sources : lu une fois par processus (fournisseurs et licences de l'API).
@@ -49,10 +62,22 @@ class AppServiceProvider extends ServiceProvider
 
         // Niveaux de réputation : lus dans config/reputation.php à chaque résolution (pas de copie figée).
         $this->app->bind(ReputationLevels::class, fn (): ReputationLevels => ReputationLevels::fromConfig());
+
+        // Schéma des voies : sources étiquetées TrackLayout::TAG, lues dans l'ordre TrackLayout::PRIORITY (rinf, osm,
+        // vff). Une nouvelle source (OpenStreetMap) s'ajoute par une ligne : $this->app->tag([…::class], TrackLayout::TAG).
+        $this->app->tag([RinfTrackLayoutSource::class, OsmTrackLayoutSource::class, VffTrackLayoutSource::class], TrackLayout::TAG);
+        $this->app->bind(TrackLayout::class, fn ($app): TrackLayout => new TrackLayout($app->tagged(TrackLayout::TAG)));
     }
 
     public function boot(): void
     {
+        // Page courante de paginate() : entier de 1 à MAX_PAGE (comme le résolveur de Laravel, borné en haut).
+        Paginator::currentPageResolver(function (string $pageName = 'page'): int {
+            $page = filter_var($this->app['request']->input($pageName), FILTER_VALIDATE_INT);
+
+            return is_int($page) && $page >= 1 ? min($page, self::MAX_PAGE) : 1;
+        });
+
         // Les commandes qui vident la base ne tournent que sur une base de test (voir DatabaseGuard).
         $connection = config('database.default');
         DB::prohibitDestructiveCommands(! DatabaseGuard::isDisposable(config("database.connections.{$connection}.database")));
@@ -73,9 +98,9 @@ class AppServiceProvider extends ServiceProvider
         FormRequestParametersExtractor::ignoreInstanceOf([
             ListLineEventsRequest::class, ListStationEventsRequest::class, ListMediaRequest::class,
             LineEventQuery::class, StationEventQuery::class, MediaQuery::class,
-            ListMaterialsRequest::class, ListLineMaterialsRequest::class, MaterialQuery::class,
+            ListMaterialsRequest::class, ListLineMaterialsRequest::class, MaterialQuery::class, MaterialTimelineRequest::class,
             ListLinesRequest::class, ListStationsRequest::class, LineDirectoryQuery::class, StationDirectoryQuery::class,
-            ListAccidentsRequest::class, AccidentQuery::class, AccidentMapRequest::class,
+            ListAccidentsRequest::class, AccidentQuery::class, AccidentMapRequest::class, AccidentStatisticsRequest::class,
             ListLevelCrossingsRequest::class, EraTileRequest::class,
         ]);
 

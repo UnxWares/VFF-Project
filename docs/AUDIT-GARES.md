@@ -113,3 +113,101 @@ Tirés du second contrôle à la main de 100 gares (`storage/app/reports/agents/
 - Corrections sourcées des contrôles (`database/data/gares_corrections.php`, section 8) : 27 gares (3 exclusions, dates, fins des voyageurs ou du fret, 6 positions). Elles sont lues au prochain calcul des
   gares, avec les règles ci-dessus : `vff:consolidate-stations` puis `vff:stations-pipeline --from-attach --from-cache`.
 - Commandes et options : [COMMANDES.md](COMMANDES.md).
+
+## Invariant `stations.opened_before_lines` (règles du 22/11/2026)
+
+Signale une gare ouverte (date au jour, sourcée, non déduite des lignes) avant l'ouverture au jour de toutes ses
+lignes. Trois règles écartent les faux positifs relevés par les agents `gares-avant-lignes` et
+`gares-avant-lignes-2` (43 cas avant, 34 après sur `vff`) :
+
+- la gare n'est comparée qu'aux événements d'ouverture dont la section est résolue (`section_resolution` = `trace`
+  ou `places`) et qui la couvrent ; « whole_line », « unresolved » et « pending » ne disent pas quelle portion ils
+  visent ;
+- les rattachements `terminus_name` et ceux dont le PK est projeté (`pk_source` = `projected_raw`) ne comptent pas :
+  une gare ancienne, terminus d'une ligne secondaire plus tardive (Dormans, Plancoët), n'est pas ouverte « avant sa
+  ligne » ;
+- un écart de 3 jours au plus (`DataInvariants::STATION_OPENED_TOLERANCE_DAYS`) est toléré : inauguration la veille
+  de l'ouverture au public.
+
+Un cas qui reste est une contradiction à trancher (date de gare, date de ligne ou rattachement). Tests :
+`tests/Feature/StationServiceYearsTest.php`.
+
+## Invariants `stations.ohm_opened_before_lines` et `stations.ohm_opened_off_section` (22/11/2026)
+
+Détection seule, sans correction automatique : une date d'ouverture de gare venue d'OpenHistoricalMap (provenance
+`opened_at` = `ohm`, précision au jour) est parfois la date de la loi qui déclare la ligne d'utilité publique (Lens -
+Frévent : 08/08/1890 pour une mise en service le 01/12/1895), ou la date de la première section recopiée sur toute la
+ligne. Les deux règles sont des listes de travail pour la recherche de sources, ligne par ligne.
+
+- `stations.ohm_opened_before_lines` : gare dont l'ouverture OHM précède de plus de 6 mois
+  (`DataInvariants::STATION_OHM_LAW_GAP_MONTHS`) toute ouverture de section résolue (`trace` ou `places`) de ses lignes
+  à son PK. Mêmes rattachements que `stations.opened_before_lines` : ni `terminus_name`, ni PK projeté
+  (`projected_raw`) ; une ligne plus ancienne que la gare l'absout. Écartés : autre origine que OHM, date au mois ou à
+  l'année, sections `whole_line`, `unresolved` ou `pending`.
+- `stations.ohm_opened_off_section` (remplace `stations.ohm_opened_shared_date`, qui comptait les gares à la même date
+  sur une ligne et donnait surtout des faux positifs : des gares d'une même section partagent légitimement la date de
+  cette section) : gare dont l'ouverture OHM, au jour et sans source propre (provenance `opened_at` = `ohm` : une date
+  corrigée ou venue d'une autre source change la provenance), tombe plus de 6 mois avant
+  (`STATION_OHM_LAW_GAP_MONTHS`) ou plus de 2 ans après (`STATION_OHM_AFTER_SECTION_YEARS`) l'ouverture de la section
+  résolue (`trace` ou `places`) où tombe son PK, avec les mêmes rattachements (ni `terminus_name`, ni PK projeté). Une
+  section qui couvre la gare dans la fenêtre, sur n'importe laquelle de ses lignes, l'absout. Attrape la date de loi,
+  celle de la première section recopiée sur toute la ligne, ou celle d'une autre section. Liste de travail.
+
+Mesure sur `vff` (22/11/2026) : 5 gares pour la première règle (Andrézieux et St-Just-sur-Loire 1827, Aurec, Clermain,
+Etoile d'Alaï) ; l'ancienne règle `ohm_opened_shared_date` donnait 11 lignes, la nouvelle 25 gares (liste dans
+`storage/app/reports/agents/aprem-2111/invariant-section-gare.md`). Tests : `tests/Feature/OhmLawDateInvariantsTest.php`.
+
+## Dates des gares lues dans les articles de gare (22/11/2026)
+
+Les ouvertures déduites de la ligne (`inferred:line_event`, 5 503 gares au départ) ou connues à l'année seulement viennent
+surtout de lignes dont les mises en service par section n'ont pas été lues (gabarit `{{Date-|20/7/1862}}` de l'article de la
+ligne 838000, par exemple : aucun événement d'ouverture, donc aucune gare datée). Une passe rejouable lit l'article de chaque
+gare liée à Wikidata et pose des corrections sourcées, sans toucher au calcul des ères (`StationTimeline`, `BuildStationEras`) :
+
+- `database/data/gares_dates_articles.php` (1 756 ouvertures, incluses à la fin de `gares_corrections.php`) : date de
+  l'infobox « mise en service » ou d'une phrase « la gare est mise en service le … ». Même année que la date VFF : le jour
+  précise l'année (1 641 gares). Année différente : seulement quand VFF a déduit l'année de la ligne, que la date est avant 1940
+  et que la phrase parle de la gare elle-même (112 gares, par exemple Mars 1853 au lieu de 1827). Jamais de date qui contredit
+  Wikidata ou OpenHistoricalMap, une réouverture, une gare récente, une section ou une ligne entière : ces cas sont listés dans
+  `storage/app/reports/agents/aprem-2111/audit-gares-suite/*.csv` pour décision.
+- `gares_corrections.php`, sections 18 à 21 et 23 : ouvertures et fins de service par section de la ligne 838000 (Troyes - Gray,
+  dates de l'article de la ligne), gares prévues jamais ouvertes (transcévenole 791000 et Cahors - Moissac 633000 : « projetées »),
+  ouvertures par section de la ligne 405000, fins des voyageurs et du fret dites pour la gare elle-même dans le texte des articles.
+- Test `tests/Unit/StationCorrectionsConsistencyTest.php` : une gare n'a qu'une date par type d'événement dans le fichier de
+  corrections et aucune fermeture n'est antérieure à son ouverture.
+
+Reste hors de cette passe : les gares sans élément Wikidata (3 998 gares aux ouvertures estimées), les lignes dont les sections
+ne sont pas lues (cause racine côté import des événements de ligne), les fermetures de 8 haltes de la ligne 405000 (aucun
+article de gare ni de ligne ne les date).
+
+## Règles G3 et G6 des ères de gares (22/11/2026, désactivées par défaut)
+
+Les deux règles recommandées par l'audit (questions G3 et G6 du 21/11) sont écrites dans `vff:build-station-eras`
+(`StationTimeline::openingBoundedByMap` et `closureFromLinePassengerEnds`). Elles ne tournent qu'avec `--rules=g3,g6`
+ou la clé `stations.era_rules` (`VFF_STATION_ERA_RULES`, vide par défaut) ; `--rules=none` les coupe.
+
+- **G3, ouverture déduite bornée par la carte.** Une ouverture déduite des lignes (provenance `inferred:…`, jamais une
+  date sourcée) antérieure d'une à trois ères à la première ère où la carte montre la gare desservie devient
+  l'intervalle « entre l'année de la ligne et cette ère » : `opened_precision` = `range`, `opened_at` = 31/12 de l'ère,
+  `provenance.opened_after` = l'année qui précède la borne basse, `provenance.opened_rule` = `g3`. Les ères « fermée »
+  qui précèdent la première ère desservie sont retirées (la gare n'était pas encore ouverte). La règle ne s'applique ni à
+  une gare rouverte, ni à un trou de carte de plus de trois ères (Cubzac-les-Ponts : ligne de 1874, gare montrée en 2020
+  seulement), ni à une gare dont une fin de service tombe avant la première ère desservie (Breuilpont).
+- **G6, fermeture tirée de la ligne.** Une gare fermée sans date (intervalle des ères) prend la fin des voyageurs de ses
+  lignes quand chacune a une fin des voyageurs dont la section est donnée par PK et couvre la gare, après la dernière
+  ère desservie de façon sûre, sans réouverture ensuite et sans fermeture au fret ou à tout trafic de la ligne à la gare
+  après elle (Talmay : voyageurs en 1938, fret jusqu'en 1971). `provenance.closed_rule` = `g6`.
+
+Mesure sur une copie de `vff` (22/11, 16 h 30, mêmes années de desserte au départ) : G3 borne 1 025 ouvertures
+(écart de 10 à 39 ans) et retire une ère « fermée » à 101 gares ; G6 date 33 fermetures, 33 ères « fret seul » non
+confirmées deviennent « fermée » et 169 autres disparaissent. 134 gares changent d'au moins une ère, aucun autre
+changement ; `vff:check-invariants` identique (28 invariants, les mêmes 10 violés avec les mêmes nombres).
+
+Contrôle à la main contre les articles des lignes : pour G3, 11 gares sur 11 ont la mise en service de leur section
+dans l'intervalle, alors que l'ancienne année (celle de la première section, souvent prise dans Wikidata) était fausse
+10 fois ; la halte du Vert-Galant, créée en 1890 sur une section de 1861, reste hors de l'intervalle comme avant. Pour
+G6, la date de fin des voyageurs est juste 8 fois sur 10 (2 lignes sans détail), mais le fret a continué sur la ligne
+dans au moins 4 cas (Samoussy, Marigny-lès-Usages, Saint-Gérand, Douchy) : la fin des voyageurs n'y est pas la
+fermeture de la gare. G6 reste donc désactivée ; G3 peut être activée après le calcul en cours. Désactiver une règle
+après coup demande `vff:attach-stations --years-only` avant le calcul : `station_lines.first_year` et `last_year` ne
+font que se resserrer d'un calcul à l'autre.

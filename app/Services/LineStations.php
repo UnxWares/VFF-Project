@@ -44,7 +44,7 @@ final class LineStations
      * (sncf_pk, source_pk, segment…), served_from / served_until (années de
      * desserte par CETTE ligne, station_lines), served_until_kind (ServiceEnd :
      * year, upper_bound, undated), years_source, service_start / service_end
-     * (date, précision et événement de ligne, StationServiceDates::bounds), opened_at / opened_precision,
+     * (date, précision et événement de ligne, StationServiceDates::bounds), opened_at / opened_precision / opened_after,
      * opened_source (provenance de la date d'ouverture, « inferred:… » si déduite des lignes),
      * closed_at / closed_precision / closed_after / closed_year (date retenue,
      * null si ouverte aujourd'hui), status_today (statut affiché à l'ère
@@ -53,7 +53,7 @@ final class LineStations
      * sources_status (statut des sources, diffère si incertaine), note, stop
      * (arrêt de CETTE ligne à l'ère, line_stops)}.
      */
-    public function forLine(int $lineId): array
+    public function forLine(int $lineId, ?string $lineName = null): array
     {
         $eras = DB::table('eras')->orderBy('year')->get(['id', 'year', 'is_current']);
         $dates = StationServiceDates::columns();
@@ -61,7 +61,7 @@ final class LineStations
             SELECT s.id, s.slug, s.name, s.type, s.city, s.department_code,
                    ST_X(s.geom) AS lng, ST_Y(s.geom) AS lat,
                    sl.pk_m, sl.method, sl.first_year, sl.last_year, sl.years_source, {$dates},
-                   s.opened_at, s.opened_precision, s.provenance->>'opened_at' AS opened_source,
+                   s.opened_at, s.opened_precision, s.provenance->>'opened_at' AS opened_source, s.provenance->>'opened_after' AS opened_after,
                    s.closed_at, s.closed_precision,
                    s.provenance->>'closed_after' AS closed_after, s.provenance->>'closed_at' AS closed_source,
                    s.provenance->>'kind' AS kind
@@ -89,7 +89,8 @@ final class LineStations
             ->get(['ls.station_id', 'e.year']) as $r) {
             $stops[(int) $r->station_id][(int) $r->year] = true;
         }
-        $lineName = (string) DB::table('lines')->where('id', $lineId)->value('name');
+        // Nom de la ligne pour les terminus : celui de l'appelant quand il a déjà la ligne (LineSheet), sinon lu ici.
+        $lineName ??= (string) DB::table('lines')->where('id', $lineId)->value('name');
         $terminals = $this->terminals($lineId, $lineName, array_values(array_filter($rows, fn ($r) => $r->kind === null)));
         $current = $eras->firstWhere('is_current', true);
 
@@ -133,6 +134,8 @@ final class LineStations
                 'service_end' => $bounds['end'],
                 'opened_at' => $r->opened_at,
                 'opened_precision' => $r->opened_precision,
+                // Ouverture encadrée (précision range) : ouverte après cette année, au plus tard l'année de opened_at.
+                'opened_after' => $r->opened_precision === 'range' && is_numeric($r->opened_after) ? (int) $r->opened_after : null,
                 // Provenance de la date d'ouverture (wikidata, inferred:line_event…) : une date déduite de
                 // la ligne (« inferred:… ») est signalée comme telle dans la liste des gares.
                 'opened_source' => $r->opened_source,
@@ -179,7 +182,24 @@ final class LineStations
             "line-stations:ends:{$lineId}:".LineDataSignature::segments($lineId),
             self::ENDS_CACHE_TTL,
             function () use ($lineId): array {
+                // Les bouts des morceaux que ST_LineMerge recollerait, sans recoller : un nœud où se touchent
+                // exactement deux tracés est l'intérieur d'un morceau, tout autre nœud (bout libre, bifurcation)
+                // en est un bout, comme le départ d'un tracé fermé sur lui-même. Seuls les bouts de chaque tracé
+                // distinct sont lus, et le dédoublonnage par empreinte évite de trier les géométries entières
+                // (Paris - Marseille : 47 ms au lieu de 165, mêmes bouts sur les 2 175 lignes de la base).
                 $row = DB::selectOne(<<<'SQL'
+                    WITH seg AS (SELECT DISTINCT ST_StartPoint(geom) AS s, ST_EndPoint(geom) AS e, md5(ST_AsBinary(geom))
+                                 FROM line_segments WHERE line_id = ?),
+                         nodes AS (SELECT s AS p FROM seg UNION ALL SELECT e FROM seg),
+                         ends AS (SELECT p FROM nodes GROUP BY p HAVING count(*) <> 2
+                                  UNION ALL SELECT s FROM seg WHERE s = e)
+                    SELECT ST_X(a.p) AS x1, ST_Y(a.p) AS y1, ST_X(b.p) AS x2, ST_Y(b.p) AS y2
+                    FROM ends a CROSS JOIN ends b
+                    ORDER BY ST_DistanceSphere(a.p, b.p) DESC LIMIT 1
+                SQL, [$lineId]);
+                // Aucun bout : la ligne n'est faite que de boucles de plusieurs tracés (une sur 2 175), dont seul le
+                // recollement donne le point de départ.
+                $row ??= DB::selectOne(<<<'SQL'
                     WITH parts AS (SELECT (ST_Dump(ST_LineMerge(ST_Collect(geom)))).geom AS g
                                    FROM (SELECT DISTINCT geom FROM line_segments WHERE line_id = ?) x),
                          ends AS (SELECT ST_StartPoint(g) AS p FROM parts UNION ALL SELECT ST_EndPoint(g) FROM parts)

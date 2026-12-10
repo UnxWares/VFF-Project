@@ -25,6 +25,13 @@ use Illuminate\Support\Facades\DB;
  *      un nom de ligne « de X à Y » (« la ligne de Nantes-Orléans à Saintes ») et une ligne citée pour ses
  *      travaux (« l'électrification de la ligne Paris-Le Mans ») ne sont pas relus ainsi.
  *
+ * Jamais lue dans un nom de compagnie, de réseau ou d'administration (« Compagnie du chemin de fer de Paris à
+ * Orléans », « Chemins de fer de Paris à Lyon et à la Méditerranée », « Compagnie Paris - Orléans », « réseau
+ * Paris - Orléans », « Paris - Orléans (PO) ») : un lien vers l'article d'une compagnie (ORGANISATION_TARGET)
+ * est mis à part comme texte sans gare, et une suite de lieux précédée d'un mot de compagnie, de réseau ou de
+ * chemin de fer (ORGANISATION_BEFORE, ORGANISATION_WORD) ou suivie d'un sigle de compagnie (ORGANISATION_AFTER) est écartée, comptée
+ * dans `organisations`.
+ *
  * Libellé (`route.label`) : les arrêts tels que la phrase les nomme quand elle désigne une ville (« Paris »
  * plutôt que la gare choisie par le plus court chemin), sinon le nom de la gare en base rendu lisible
  * (RelationRouter::readable : « Saint-Malo », sans « (IE) » ni « n° 2 ») ; `from`, `to` et `stops` gardent
@@ -72,8 +79,20 @@ final class MaterialRelations
      */
     private const SUCCESSOR = '/\bremplac(?:é|ée|és|ées)\s+(?:\S+\s+){0,2}?par\s+(?:des|les|la|le|une|un|l[’\'])?\s*(?:\'{2,3})?\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|[^\[\]]*)?\]\]/u';
 
+    /** Titre d'article d'une compagnie, d'un réseau ou d'une administration (jamais une gare). */
+    private const ORGANISATION_TARGET = '/^(?:compagnies?|soci[ée]t[ée]s?|administrations?|r[ée]seaux?|grands?\s+r[ée]seaux?|chemins?\s+de\s+fer|direction)\b/iu';
+
+    /** Fin du texte qui précède une suite de lieux : mot de compagnie, de réseau ou de chemins de fer, avec son article (« Compagnie du chemin de fer de », « Chemins de fer de » ; « le chemin de fer Mamers - Saint-Calais » est une ligne). */
+    private const ORGANISATION_BEFORE = '/(?:\b(?:compagnies?|cie|soci[ée]t[ée]s?)\s+(?:du|des|de\s+la|de)\s+chemins?\s+de\s+fer\s+(?:de\s+|d[’\'])?|\b(?:compagnies?|cie|soci[ée]t[ée]s?|administrations?|r[ée]seaux?|(?<!dans\sles\s)chemins\s+de\s+fer|direction|r[ée]gie)\s+(?:(?:de\s+la|de\s+l[’\']|du|des|de|d[’\']|la|le|les|l[’\']|aux?)\s*)?)$/iu';
+
+    /** Mot de compagnie ou de réseau qui ouvre une suite de lieux (« Compagnie Paris - Orléans », « Réseau Paris - Orléans »). */
+    private const ORGANISATION_WORD = '/^(?:compagnies?|cie|soci[ée]t[ée]s?|administrations?|r[ée]seaux?)\s/iu';
+
+    /** Début du texte qui suit une suite de lieux : sigle de compagnie entre parenthèses (« Paris - Orléans (PO) »). */
+    private const ORGANISATION_AFTER = '/^\s*\(\s*(?:PO|PLM|PO-Midi|AL|[ÉE]tat)\s*\)/u';
+
     /** @var array<string, int> */
-    private array $stats = ['itineraries' => 0, 'itineraries_partial' => 0, 'pairs' => 0, 'pairs_ambiguous' => 0, 'pairs_without_path' => 0, 'stops_unresolved' => 0];
+    private array $stats = ['itineraries' => 0, 'itineraries_partial' => 0, 'pairs' => 0, 'pairs_ambiguous' => 0, 'pairs_without_path' => 0, 'stops_unresolved' => 0, 'organisations' => 0];
 
     /**
      * @param  array<string, array{lines: list<int>, stops: list<string>, source: string}>  $itineraries  titre normalisé → lignes de VFF
@@ -244,6 +263,12 @@ final class MaterialRelations
             if ($name === null && ! str_contains($target, ':') && $this->router->isStationName($target)) {
                 $name = $target;
             }
+            if ($name === null && preg_match(self::ORGANISATION_TARGET, $target) === 1) {
+                // Compagnie, réseau : texte sans gare, que les suites de lieux ne traversent pas.
+                $places[] = ['name' => $target, 'label' => $label];
+
+                return "\u{E012}".(count($places) - 1)."\u{E013}";
+            }
             if ($name === null) {
                 return $m[0];
             }
@@ -252,7 +277,7 @@ final class MaterialRelations
             return "\u{E010}".(count($places) - 1)."\u{E011}";
         }, $sentence);
         $text = WikipediaMaterialSections::plain($marked);
-        $readable = fn (string $s): string => (string) preg_replace_callback('/\x{E010}(\d+)\x{E011}/u', fn (array $m): string => $places[(int) $m[1]]['label'] ?? '', $s);
+        $readable = fn (string $s): string => (string) preg_replace_callback('/[\x{E010}\x{E012}](\d+)[\x{E011}\x{E013}]/u', fn (array $m): string => $places[(int) $m[1]]['label'] ?? '', $s);
         $quote = $readable($text);
         if (WikipediaMaterialSections::isProspective($quote)) {
             return [];
@@ -279,24 +304,45 @@ final class MaterialRelations
             return [];
         }
         array_push($chains, ...$this->joinedChains($text, $sentence, $chains, $eraYear));
+        // Ère tirée du milieu du service de la série (phrase sans année, série datée de bout en bout) : si un arrêt
+        // manque à cette ère, les ères suivantes jusqu'à la dernière où la série roule.
+        $now = (int) date('Y');
+        $midService = $material['from'] !== null && $material['to'] !== null && $year === intdiv($material['from'] + min($material['to'], $now), 2);
+        $lastEra = $midService ? ($this->router->eraYear(min((int) $material['to'], $now)) ?? $eraYear) : $eraYear;
         foreach ($chains as [$chain, $offset, $pieces]) {
-            $stops = [];
-            $written = [];
-            foreach ($pieces as $piece) {
-                [$ids, $name] = $this->stop($piece, $places, $eraYear);
-                if ($ids === []) {
-                    $this->stats['stops_unresolved']++;
+            if (self::isOrganisation($text, $offset, $chain)) {
+                $this->stats['organisations']++;
 
-                    continue 2;
-                }
-                $stops[] = $ids;
-                $written[] = $name;
+                continue;
             }
+            // Arrêt absent du graphe de l'ère (gare ouverte depuis, comme Lyon-Part-Dieu en 1983) : la phrase parle
+            // d'une époque où il existe.
+            // « Lille-Flandres - Lens via Don-Sainghin », « Chambéry - Lyon (par Ambérieu-en-Bugey) » : arrêts
+            // intermédiaires écrits après la relation, gardés s'ils se résolvent.
+            $variants = [$pieces];
+            if (preg_match('/\G\s*\(?\s*(?:via|par)\s+('.self::PLACE.'(?:\s*(?:,|\bet\b)\s*'.self::PLACE.')*)/u', $text, $via, 0, $offset + strlen($chain)) === 1) {
+                $through = preg_split('/\s*(?:,|\bet\b)\s*/u', $via[1]) ?: [];
+                array_unshift($variants, [...array_slice($pieces, 0, -1), ...$through, $pieces[count($pieces) - 1]]);
+            }
+            $found = null;
+            foreach ([$eraYear, ...$this->router->laterEraYears($eraYear, $lastEra)] as $chainEra) {
+                foreach ($variants as $pieces) {
+                    if (($found = $this->stops($pieces, $places, $chainEra)) !== null) {
+                        break 2;
+                    }
+                }
+            }
+            if ($found === null) {
+                $this->stats['stops_unresolved']++;
+
+                continue;
+            }
+            [$stops, $written] = $found;
             $lines = [];
             $chosen = [];
             for ($k = 0; $k + 1 < count($stops); $k++) {
                 $this->stats['pairs']++;
-                $route = $this->router->route($stops[$k], $stops[$k + 1], $eraYear, $material['fast'], $material['electric'] ?? false);
+                $route = $this->router->route($stops[$k], $stops[$k + 1], $chainEra, $material['fast'], $material['electric'] ?? false);
                 if ($route['status'] === 'ambiguous') {
                     $this->stats['pairs_ambiguous']++;
                 } elseif ($route['status'] === 'no_path') {
@@ -339,7 +385,7 @@ final class MaterialRelations
             $period = $this->period($before.'[['.self::RELATION_TARGET.'|'.$label.']]'.$after, fn (string $t): bool => $t === self::RELATION_TARGET, $today);
             $evidence = $this->evidence($page, $section, mb_strimwidth($quote, 0, WikipediaMaterialSections::QUOTE_WIDTH, '…'), $doubt, array_filter([
                 'kind' => 'relation', 'label' => implode(' - ', $shown), 'from' => $named[0], 'to' => $named[count($named) - 1],
-                'stops' => $named, 'service' => self::service($quote, $section), 'era_year' => $eraYear,
+                'stops' => $named, 'service' => self::service($quote, $section), 'era_year' => $chainEra,
             ], fn ($v): bool => $v !== null), $period);
             foreach (array_unique($lines) as $lineId) {
                 $out[] = ['line_id' => $lineId, 'evidence' => $evidence];
@@ -347,6 +393,16 @@ final class MaterialRelations
         }
 
         return $out;
+    }
+
+    /** La suite de lieux est-elle le nom d'une compagnie ou d'un réseau (voir ORGANISATION_BEFORE et ORGANISATION_AFTER) ? */
+    private static function isOrganisation(string $text, int $offset, string $chain): bool
+    {
+        $before = substr($text, max(0, $offset - 80), min(80, $offset));
+
+        // Le premier mot de la suite peut être le mot de compagnie lui-même (« Compagnie Paris - Orléans »).
+        return preg_match(self::ORGANISATION_BEFORE, $before) === 1 || preg_match(self::ORGANISATION_WORD, $chain) === 1
+            || preg_match(self::ORGANISATION_AFTER, substr($text, $offset + strlen($chain), 20)) === 1;
     }
 
     /**
@@ -415,25 +471,57 @@ final class MaterialRelations
     }
 
     /**
+     * Gares de chaque arrêt d'une relation à cette ère, avec les noms qui les ont désignées ; null si un arrêt
+     * reste introuvable. Un nom porté par des gares de plusieurs villes (« Tours », « Marseille » aux ères
+     * passées) désigne la ville la plus proche des arrêts voisins déjà trouvés (RelationRouter::resolve()).
+     *
+     * @param  list<string>  $pieces
+     * @param  list<array{name: string, label: string}>  $places
+     * @return array{0: list<list<int>>, 1: list<string>}|null
+     */
+    private function stops(array $pieces, array $places, int $eraYear): ?array
+    {
+        $resolved = array_map(fn (string $piece): array => $this->stop($piece, $places, $eraYear), $pieces);
+        foreach ($resolved as $k => [$ids]) {
+            $near = [...$resolved[$k - 1][0] ?? [], ...$resolved[$k + 1][0] ?? []];
+            if ($ids === [] && $near !== []) {
+                $resolved[$k] = $this->stop($pieces[$k], $places, $eraYear, $near);
+            }
+        }
+        foreach ($resolved as [$ids]) {
+            if ($ids === []) {
+                return null;
+            }
+        }
+
+        return [array_column($resolved, 0), array_column($resolved, 1)];
+    }
+
+    /**
      * Gares d'un arrêt de la relation : gare liée, sinon nom en clair, sans ses premiers mots au besoin
-     * (« Relation Argentan » → « Argentan »), avec le nom qui les a désignées.
+     * (« Relation Argentan » → « Argentan »), avec le nom qui les a désignées. Un nom porté par des gares de
+     * plusieurs villes garde ses premiers mots (« La Roche » ne devient pas « Roche ») : écrit seul, il se résout
+     * par les gares des arrêts voisins (`$near`), sinon pas du tout.
      *
      * @param  list<array{name: string, label: string}>  $places
+     * @param  list<int>  $near
      * @return array{0: list<int>, 1: string}
      */
-    private function stop(string $piece, array $places, int $eraYear): array
+    private function stop(string $piece, array $places, int $eraYear, array $near = []): array
     {
         $piece = trim($piece);
         if (preg_match('/^\x{E010}(\d+)\x{E011}$/u', $piece, $m) === 1) {
             $name = $places[(int) $m[1]]['name'];
 
-            return [$this->router->resolve($name, $eraYear), $name];
+            return [$this->router->resolve($name, $eraYear, $near), $name];
         }
         $words = preg_split('/\s+/u', $piece) ?: [];
         for ($i = 0; $i < count($words); $i++) {
             $name = implode(' ', array_slice($words, $i));
-            $ids = $this->router->resolve($name, $eraYear);
-            if ($ids !== []) {
+            // Les arrêts voisins ne départagent que le nom écrit entier : « Ligne de Saint-Benoît » n'est pas
+            // une gare de Saint-Benoît.
+            $ids = $this->router->resolve($name, $eraYear, $i === 0 ? $near : []);
+            if ($ids !== [] || $this->router->namesSeveralPlaces($name, $eraYear)) {
                 return [$ids, $name];
             }
         }

@@ -104,12 +104,18 @@ d'erreur.
 - **Unités** : longueurs en kilomètres (`*_km`, une décimale) ou en mètres (`*_m`), vitesses en
   km/h, écartements en mm, tensions en volts, coordonnées WGS 84 en degrés décimaux, PK en km.
 - **Sources** : chaque fait porte `source` (valeur brute : `wikipedia`, `wikidata`, `ohm`, `osm`,
-  `sncf`, `jorf`, `lignes-oubliees`, `archeoferroviaire`, `manual`…), `source_url` (document
+  `sncf`, `jorf`, `lignes-oubliees`, `manual`…), `source_url` (document
   consulté) et `provider` (fournisseur dont la licence s'applique, détaillé par
   `sources_and_licences`).
 - **Enveloppe** : chaque réponse réussie contient `vff_url` (lien de la fiche VFF à citer) et
   `attribution` (`notice` + `sources` : `provider`, `mention`, `open_licence`). Si la réponse a été
   raccourcie : `truncated` (liste => nombre d'éléments retirés) et `truncated_note`.
+- **Anciennes adresses** : un outil appelé avec l'ancien slug d'une ligne renommée, d'une gare fondue dans une
+  autre fiche ou d'un accident renommé ou fusionné (y compris dans les filtres `line` et `station` des outils de
+  liste) répond avec la fiche actuelle et le dit en tête de réponse : `redirected` est une liste d'objets
+  `kind` (`line`, `station`, `accident`), `requested` (slug donné), `current` (slug actuel), `reason` (`renamed`
+  ligne renommée, `merged` fiche fusionnée) et `note` (phrase dans la langue demandée). Reprenez `current` pour
+  les appels suivants. Sans ancienne adresse, la clé est absente.
 - **Erreurs** : `isError: true` et un JSON `{"error": "<code>", "message": "…"}` avec, selon le cas,
   `suggestions` (slugs proches), `candidates` (gares homonymes) ou `available_eras`. Les erreurs de
   validation (argument manquant, hors bornes, inconnu) sont des messages texte.
@@ -120,12 +126,13 @@ Tous les outils sont annotés `readOnlyHint: true`, `idempotentHint: true`, `ope
 
 | Outil | Rôle |
 |---|---|
-| `search` | Trouver une ligne, une gare, un matériel ou un accident par son nom (identifiants pour les autres outils). |
+| `search` | Trouver une ligne, une gare, un matériel, un accident ou un terme du glossaire par son nom (identifiants pour les autres outils). |
 | `get_line` | Fiche d'une ligne : longueurs, électrification, signalisation, phases datées, gares, chronologie. |
 | `line_events` | Événements d'une ligne sur une période. |
 | `get_station` | Fiche d'une gare : dates, statut par décennie, lignes desservies et dates de desserte, sources. |
 | `network_at_era` | État du réseau à une époque (km par état et par trafic, gares par statut). |
 | `historical_route` | Itinéraire entre deux gares sur le réseau d'une époque, ou le même trajet comparé à deux époques. |
+| `routebook` | Livret de parcours d'aujourd'hui entre deux gares : lignes traversées dans le sens de marche, PK, schéma des voies, provenance. |
 | `sources_and_licences` | Fournisseurs de données et licences. |
 | `network_events` | Événements de toutes les lignes (département, type, période), paginés. |
 | `media` | Photos, cartes postales, plans d'une ligne, d'une gare, d'une série de matériel ou d'un événement, avec leurs droits. |
@@ -143,6 +150,11 @@ Tous les outils sont annotés `readOnlyHint: true`, `idempotentHint: true`, `ope
 | `segment_audits` | Audit des tronçons de tout le réseau à une époque, les plus mal notés d'abord, filtrés par note, contrôle, raison, état, département, région, ligne ; paginés par `limit` et `offset`. |
 | `station_audits` | Audit des gares de tout le réseau : note de placement, écarts, notes des dates, contrôles en échec, filtrés par note, contrôle, département, région, ligne ; paginés par `limit` et `offset`. |
 | `line_greenways` | Voies vertes OpenStreetMap sur l'ancienne emprise d'une ligne fermée ou disparue : longueur sur l'emprise, nom, année d'ouverture, source ODbL. |
+| `line_infrastructure` | Nombre de voies et liaison radio sol-train (GSM-R…) d'une ligne par portion de PK, aujourd'hui : SNCF Réseau, ODbL. |
+| `line_track_layout` | Schéma des voies d'une ligne aujourd'hui (voies numérotées, voies de service, liaisons, aiguillages, signaux, points d'exploitation, vitesses, déclivités) : RINF de l'ERA (EUPL 1.2), OpenStreetMap (ODbL), VFF. |
+| `line_rinf_parameters` | Paramètres RINF d'une ligne par PK (électrification, vitesse, contrôle de vitesse et ETCS, GSM-R, gabarits, charge, écartement, quais), côte à côte avec SNCF Réseau : accord ou désaccord (RINF EUPL 1.2, SNCF Réseau ODbL). |
+| `station_track_layout` | Voies d'une gare aujourd'hui, ligne par ligne (schéma de chaque ligne autour de la gare), et ses quais avec leur longueur et leur hauteur : RINF de l'ERA (EUPL 1.2), OpenStreetMap (ODbL), SNCF Réseau (ODbL). |
+| `line_structures` | Tunnels, viaducs et grands ponts d'une ligne par PK, lignes déposées comprises : longueur, dates, protection, image (IGN BD TOPO, Wikidata). |
 | `line_archives` | Documents numérisés dans Gallica (BnF) dont le titre désigne une ligne : titre, date et précision, type, auteurs, cote, lien vers Gallica, score de rattachement. |
 | `line_archive_records` | Notices des fonds d'archives (Archives SNCF : dossiers, photographies, films) dont le titre désigne une ligne : titre, type, cote, classement, date et précision, lien vers archives.sncf.com, score de rattachement. |
 | `line_stories` | Histoire d'un événement d'une ligne : images de la ligne datées à 5 ans au plus et documents de Gallica de la période, chacun avec son écart en années. |
@@ -150,15 +162,34 @@ Tous les outils sont annotés `readOnlyHint: true`, `idempotentHint: true`, `ope
 | `locate_on_line` | Point kilométrique d'un lieu (latitude, longitude) sur le tracé d'une ligne. |
 | `signalling_history` | Mises en service datées de signalisation d'une ligne (Wikipédia), et faits en vigueur à une époque, ceux que montre la carte. |
 | `list_departments` | Régions et départements (codes INSEE et noms) à passer dans `department` et `region`, avec le nombre de lignes, de gares et d'accidents de chacun. |
+| `what_was_here` | « Qu'est-ce qui passait ici en telle année ? » : autour d'un point, lignes présentes et leur état à cet endroit, gares proches, signalisation en vigueur, matériel daté, événements et accidents de l'année. |
+| `network_in_area` | Réseau d'une zone (rectangle ou cercle) à une époque : km en service, fermés et déposés dans la zone, lignes et gares avec leur état. |
+| `compare_line_eras` | Une ligne à deux époques : km par catégorie, gares ouvertes ou fermées entre les deux, signalisation en vigueur, événements qui expliquent le changement. |
+| `line_stops` | Gares d'une ligne dans l'ordre des PK à une époque, avec leur état (modèle GTFS `stop_times`) et le lien de l'archive GTFS de l'ère. |
+| `station_aerial` | Vues aériennes historiques de l'IGN autour d'une gare (1950-1965, 1965-1980, 1980-1995), avec crédit et Licence Ouverte 2.0. |
+| `station_attendance` | Fréquentation annuelle d'une gare depuis 2015 (voyageurs, non-voyageurs) : SNCF Gares & Connexions, ODbL ; 2025 n'est pas comparable à 2015-2024. |
+| `station_accessibility` | Accessibilité et services d'une gare : accès des personnes à mobilité réduite, ascenseurs (état daté), boucle magnétique, bandes d'éveil, toilettes, assistance, guichet, vélos ; SNCF Gares & Connexions, ODbL. |
+| `station_timetable` | Desserte d'une gare un mardi type : trains par type et par sens, premières et dernières heures, destinations directes ; horaires théoriques SNCF et Transilien, ODbL. |
+| `line_timetable` | Trains de voyageurs par jour sur une ligne un mardi type, chacun compté une fois ; horaires théoriques SNCF et Transilien, ODbL. |
+| `preserved_rolling_stock` | Matériel roulant préservé : exemplaires d'une série ou lieux (musées, associations, lignes touristiques) avec numéro, état dit par la source, protection monument historique (Palissy) et sources. |
+| `rail_projects` | Projets ferroviaires pas encore en service (réouvertures, lignes nouvelles, LGV, RER, électrifications), chaque étape datée avec sa source ; une date prévue n'est jamais certaine. |
+| `station_events` | Chronologie d'une gare filtrée et paginée : ouvertures, fermetures, réouvertures, démolitions, dates relevées ou déduites, source et licence de chacune. |
+| `bibliography` | Bibliographie d'une ligne ou d'une gare : ouvrages et articles (notice de la BnF, référence de Wikipédia ou de Wikidata), raison du rattachement, paginée. |
+| `protected_heritage` | Patrimoine ferroviaire protégé de tout le réseau : bâtiments voyageurs et ouvrages d'art classés, inscrits ou labellisés, filtres, tri et pagination. |
+| `companies` | Compagnies de chemins de fer historiques : liste, ou fiche d'une compagnie avec ses lignes rattachées par un événement daté (paginées) et son réseau par décennie. |
+| `get_commune` | Le rail d'une commune (code INSEE ou nom) : gares, lignes, chronologie paginée, communes voisines. |
+| `department_history` | Le rail d'un département décennie par décennie (longueurs, gares, grandes dates, lignes paginées, communes, accidents), ou le tableau de tous les départements. |
+| `data_coverage` | Ce que sait l'encyclopédie : parts renseignées et précision des dates pour les lignes, gares, accidents, matériel et ères. |
+| `position_at_pk` | Où tombe un point kilométrique sur une ligne : gares qui l'encadrent, commune, point sur la carte. |
 
-### `search` : rechercher une ligne, une gare, un matériel ou un accident
+### `search` : rechercher une ligne, une gare, un matériel, un accident ou un terme du glossaire
 
 Point de départ : trouve les identifiants attendus par les autres outils.
 
 | Paramètre | Type | Obligatoire | Description |
 |---|---|---|---|
 | `query` | chaîne, 2 à 100 caractères | oui | Nom de ligne, code de ligne à 6 chiffres, nom de gare, de matériel ou d'accident, commune ou date d'accident (`1891`, `07/2013`, `2013-07-12`). Casse et accents ignorés. |
-| `kinds` | liste parmi `lines`, `stations`, `materials`, `accidents` | non | Catégories cherchées (par défaut : les quatre). |
+| `kinds` | liste parmi `lines`, `stations`, `materials`, `accidents`, `glossary` | non | Catégories cherchées (par défaut : les cinq). |
 | `limit` | entier 1 à 20 | non | Résultats par catégorie (8 par défaut). |
 | `lang` | `fr`, `en`, `de` | non | Langue (fr par défaut). |
 
@@ -166,7 +197,12 @@ Renvoie `lines` (`slug`, `name`, `code`, `vff_url`), `stations` (`slug`, `name`,
 `department_code`, `lat`, `lng`, `vff_url`), `materials` (`slug`, `name`, `kind`, `builder`,
 `vff_url`), `accidents` (`slug`, `name` dans la langue demandée, `names` en `fr`, `en` et `de`, `date`
 et `date_precision`, `kind`, `commune`, `department_code`, `lat`, `lng` nuls sans position,
-`vff_url` ; le `slug` va à `get_accident`). Les accidents se trouvent par leur nom (dans les trois
+`vff_url` ; le `slug` va à `get_accident`), `glossary` (`slug`, `name` dans la langue demandée, `abbr`, `vff_url` vers la
+définition sur `/glossary`, par le nom, le sigle ou le développé du terme dans l'une des trois langues : `TVM 430`, `KVB`,
+`block automatique lumineux`, `overhead line`). Mots génériques facultatifs (`gare`, `station`, `Bahnhof`, `ligne`, `line`,
+`Strecke`, `accident`, `UIC` : `Paris Nord station`, `ligne 830 000`) ; noms allemands et anglais des villes (`Straßburg`,
+`Mülhausen`) ; l'ancien slug d'une gare fusionnée ou d'une ligne renommée trouve la fiche qui l'a remplacé, en premier ; une
+année à côté d'un lieu limite les accidents à cette année (`Lagny 1933`). Les accidents se trouvent par leur nom (dans les trois
 langues), leur commune ou leur date : une année (`1891`), un mois (`07/2013`, `2013-07`) ou un jour
 (`12/07/2013`, `2013-07-12`) ; un accident dont seule l'année ou le mois est connu ne répond pas à
 un jour précis. Seuls les accidents publiés sortent, jamais ceux que VFF ne montre pas. Tri par
@@ -196,14 +232,15 @@ Renvoie `line` :
   `velorail`, `service_track`, `construction`, `closed` voie en place, `dismantled`, `razed`) ;
 - `length` : `trace_km` (tracé VFF à son plus grand développement, toutes portions comprises),
   `in_service_today_km`, `sncf_km` (formes généralisées SNCF, souvent un peu plus courtes) ;
-- `stats_era` (ère des chiffres qui suivent), `max_speed_kmh`, `gauge_mm` ;
+- `stats_era` (ère des chiffres qui suivent), `max_speed_kmh`, `gauge_mm` (écartement dominant, sans celui que seule une
+  source à usage non commercial donne) ;
 - `electrification` : `state` (`none`, `marginal` moins de 5 %, `partial`, `full` 95 % et plus),
   `state_label`, `km`, `pct`, `voltages` (`voltage_v`, `km`) ;
 - `signalling` : `block_systems_km` (cantonnement : `BAL`, `BAPR-VB`, `CT-VU`, `TVM-430`,
   `ETCS_L2`…, avec km ; une tranche où l'ETCS niveau 2 et la TVM sont installés ensemble, comme
   sur la LGV Est, la LGV Bretagne - Pays de la Loire ou la LGV SEA, compte pour chacun des deux),
-  `train_protection_km` (contrôle de vitesse, ex. `KVB`), `kvb`, `source` (`sncf`, SNCF Réseau
-  Open Data) ; `history` : mises en service datées lues dans l'article Wikipédia de la ligne (voir
+  `train_protection_km` (contrôle de vitesse, ex. `KVB`, compté entre les PK du KVB seulement), `kvb`,
+  `source` (`sncf`, SNCF Réseau Open Data) ; `history` : mises en service datées lues dans l'article Wikipédia de la ligne (voir
   ci-dessous), liste vide si l'article n'en date aucune ;
 - `facts` : faits encyclopédiques (`key`, valeur `km`/`kmh`/`mm`/`n`/`year`/`list`, `source`
   `vff`/`sncf`/`wikidata`, `item` quand l'élément Wikidata ne décrit qu'une partie de la ligne,
@@ -220,15 +257,16 @@ Renvoie `line` :
 - `event_count`, `events` (même forme que `line_events`), `events_omitted`.
 
 `signalling.history` est un historique à part de l'état actuel (`block_systems_km`, SNCF Réseau) : il
-n'en corrige rien. Chaque fait : `system` (`BAL`, `BAPR`, `BM`, `CT`, `TVM-300`, `TVM-430`, `TVM`,
+n'en corrige rien. Chaque fait : `system` (`BAL`, `BAPR`, `BM`, `CT`, `CC`, `TVM-300`, `TVM-430`, `TVM`,
 `ETCS_L1`, `ETCS_L2`, `ETCS`, `KVB`), `role` (`block` cantonnement, `cab` signalisation en cabine, TVM et
-ETCS, `speed_control` contrôle de vitesse : le KVB n'est jamais un cantonnement), `date` et
+ETCS, `speed_control` contrôle de vitesse : le KVB n'est jamais un cantonnement, `remote_control` commande
+centralisée CCVU, CCR ou PCD : commande à distance des postes, qui n'est pas un cantonnement), `date` et
 `date_precision` (`day`, `month`, `year` : le jour et le mois manquants valent `01`), `reliability` (`high`
 jour ou mois donné ; `medium` année seule, date reprise d'une phrase voisine, qui peut être au jour, ou date
 déduite de l'ouverture ; les faits douteux ne sont pas exposés), `origin` (`text`, `list`, `table`, `infobox`,
 `opening` : TVM d'une ligne à grande vitesse, en service dès l'ouverture), `scope` (`whole_line`, `section`,
 `unspecified`), `section` (`from`, `to` tels qu'écrits ; `location` : `stations` placée par ses gares
-d'extrémité, `article_pk` PK de l'article, `unlocated` non placée ; `pk_start_m`, `pk_end_m` de la portion
+d'extrémité, `landmarks` placée par au moins un point remarquable de la ligne (bifurcation, raccordement, origine, fin, frontière), `article_pk` PK de l'article, `unlocated` non placée ; `pk_start_m`, `pk_end_m` de la portion
 placée ; `from_station`, `to_station` avec `slug`, `name`, `pk_m`) et `source` (`title`, `url` permalien de la
 révision lue, `revision` ; pas de phrase de l'article, comme pour la description des lignes : l'API REST la
 donne). Relevé partiel : un fait absent ne veut pas dire qu'aucun système n'a été mis en service. L'outil
@@ -254,6 +292,9 @@ Renvoie `line`, `period`, `total` (nombre trouvé) et `events` : `id`, `date`, `
 `type`, `label`, `section` (« De - À » si l'événement ne touche qu'une portion), `text`,
 `text_lang`, `source`, `source_url`, `provider`.
 
+Un événement d'OpenHistoricalMap dont la citation reprend la source non commerciale par `source:url=` n'est jamais renvoyé
+(comme les faits de cette source) ; ni ici ni dans les dates servies par les autres outils.
+
 `opening`, `closure`, `reopening` concernent tous les trafics ; les variantes `_passenger` et
 `_freight` un seul service (une ligne fermée aux voyageurs mais ouverte au fret devient une ligne
 fret). `declassification` est un retrait juridique, sans preuve de dépose ; `dismantling` la dépose
@@ -277,7 +318,9 @@ seul, `declassified` fermée, `gone` disparue, `planned` projetée, `technical`,
 date, précision et `when`, la date rédigée à sa seule précision ; une fermeture de précision `range`
 n'est connue que par un intervalle : `date` vaut `null`, `from_year` et `to_year` donnent les bornes en
 années, `to_year` est nul quand la date est inconnue, et `when` dit « entre 1980 et 1989 » ou « date
-inconnue, après 1870 », jamais un jour), `eras` (statut à chaque décennie ; `uncertain` = non confirmé par les
+inconnue, après 1870 », jamais un jour ; une ouverture `range` (ouverture déduite des lignes et bornée par
+la carte) se lit de même, avec `to_year` toujours donné et `when` « entre 1847 et 1860 » ; `opened_after`
+vaut alors l'année après laquelle la gare a ouvert, et `null` pour toute autre précision), `eras` (statut à chaque décennie ; `uncertain` = non confirmé par les
 voies de l'époque), `events` (chronologie : `type`, `label`, date, `source`, `source_url`,
 `inferred` = date déduite des lignes et non d'une source sur la gare, `note`), `lines` (`slug`,
 `name`, `code`, `first_year`, `last_year`, `last_year_kind`, `years_source`, `pk_km`, `served_today` ;
@@ -291,6 +334,12 @@ de lecture par VFF, `raw` = attributs bruts reçus de la source, de forme variab
 aussi `attribute_sources` (quelle source a fourni chaque attribut, recalage de la position compris)
 et `position` (`source`, `spread_m`, `flagged` = position à vérifier). `media_count` donne le nombre
 d'images publiées de la gare : l'outil `media` avec `station` les renvoie, avec leurs crédits.
+`platforms` reprend la clé `platforms` de `GET /api/v1/stations/{station}` : quais de la gare d'après le jeu
+« Liste des quais » de SNCF Réseau (ODbL, état actuel, `vff:import-sncf-platforms`), avec `count` (quais distincts ;
+un quai central qui borde deux voies compte une fois), `longest_m`, `total_length_m`, `items` (`label` SNCF,
+`code_ligne` de la voie bordée, `length_m`, `pk_start_m` et `pk_end_m` en mètres), `dataset_modified`, `attribution`
+(mention « SNCF Réseau » à reproduire) et `provenance`. Elle vaut `null` quand le jeu ne donne aucun quai pour la gare,
+ce qui ne prouve pas qu'elle n'en a pas.
 `audit` reprend `GET /api/v1/stations/{station}/audit` (contrôles croisés `checks[].code`, dont `outlier_source`, une source précise isolée loin des autres, et `closure_sncf_referential`, fermeture tirée du référentiel SNCF) (nul tant que la gare n'a pas été auditée,
 voir docs/AUDIT-GARES.md) : `placement` (`grade` : `agree` une source indépendante à moins de
 20 m, `close` entre 20 et 100 m, `isolated` aucune source indépendante proche, `disagree` une
@@ -385,11 +434,49 @@ trajets sur la carte. Erreur supplémentaire : `same_era`. Même calcul que
 {"from": "angouleme", "to": "limoges-benedictins", "year": 1930, "compare_year": 2026}
 ```
 
+### `routebook` : livret de parcours entre deux gares
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `from` | chaîne, 1 à 200 caractères | oui | Gare de départ : slug (de préférence), nom exact ou nom de ville. |
+| `to` | chaîne, 1 à 200 caractères | oui | Gare d'arrivée, mêmes formes. |
+| `kinds` | liste parmi `operational_points`, `tracks`, `switches`, `signals`, `crossings`, `buffer_stops`, `milestones`, `strip` | non | Objets à joindre (par défaut `operational_points`, `switches`, `strip`). |
+| `lang` | `fr`, `en`, `de` | non | Langue. |
+
+Le plus court chemin sur le réseau d'aujourd'hui (comme `historical_route` sans année), puis, ligne
+par ligne dans le sens de marche, le schéma des voies de chaque portion parcourue (comme
+`GET /api/v1/lines/{line}/track-layout`). Départ et arrivée au centre de leur point d'exploitation
+(PK de la gare sur sa ligne). Le chemin ne prend que des voies ouvertes aux voyageurs : ni train de parc
+ou d'attraction, ni voie de fret seul ou des réseaux militaire et particulier, sauf quand il n'existe aucun
+autre chemin (`non_passenger_m` donne alors les mètres parcourus sur ces voies, 0 sinon). Renvoie `from`,
+`to`, `era_year`, `distance_km`, `non_passenger_m`, `objects` (nombre
+d'objets du livret), `legs` (`code`, `slug`, `name`, `from` et `to` : nom de la gare ou `junction`
+pour un changement de ligne en pleine voie, `pk_from_m`, `pk_to_m`, `direction` : `up` à PK
+croissants ou `down`, `pk_precision` : `exact`, `derived` ou `approximate`, `route_from_km`,
+`route_to_km`, `has_detail`), `line_changes`, `coverage` (mètres décrits par le RINF, OpenStreetMap
+et VFF, `missing` : portions sans données en km parcourus, `what` = une famille absente ou `all`),
+`sources`, puis les objets demandés, triés par kilomètre parcouru (`route_km`, ou `route_from_km` et
+`route_to_km`), avec `line_code`, `line_slug`, le PK de leur ligne et leur provenance (`source`,
+`precision`) ; identifiants préfixés du rang de la portion, références comprises (`from_track`,
+`to_track`, `track`, `tracks` d'une traversée, `op_id` d'une voie). Un signal porte `travel` (`same`
+ou `opposite` au sens de marche), un aiguillage `travel_facing` (pris en pointe) ; les déclivités `permille` sont dans le sens de marche
+(`line_permille` dans le sens des PK). Listes raccourcies par la fin si la réponse est trop longue
+(`truncated`). `vff_url` ouvre la page du livret. Même calcul que `GET /api/v1/routebook`. Le bloc
+d'attribution crédite les fournisseurs de chaque source (`vff` : SNCF Réseau et IGN), comme
+`line_track_layout`.
+
+Erreurs : `graph_not_built`, `station_not_found`, `ambiguous_station` (avec `candidates`),
+`same_station`, `station_not_in_network`, `no_path`.
+
+```json
+{"from": "rennes", "to": "st-malo", "kinds": ["operational_points", "switches"]}
+```
+
 ### `sources_and_licences` : sources et licences
 
 | Paramètre | Type | Obligatoire | Description |
 |---|---|---|---|
-| `provider` | clé de fournisseur | non | Un seul fournisseur (`osm`, `sncf`, `ign`, `ohm`, `wikipedia`, `wikidata`, `commons`, `jorf`, `lignes-oubliees`, `archeoferroviaire`…). Par défaut : tous. |
+| `provider` | clé de fournisseur | non | Un seul fournisseur (`osm`, `sncf`, `ign`, `ohm`, `wikipedia`, `wikidata`, `commons`, `jorf`, `lignes-oubliees`…). Par défaut : tous. |
 | `lang` | `fr`, `en`, `de` | non | Langue. |
 
 Renvoie `database_licence` (ODbL 1.0 et conditions) et `providers` : `provider`, `name`,
@@ -419,7 +506,7 @@ aucun élément. `count` donne le nombre d'éléments renvoyés, `filters` rappe
 |---|---|---|---|
 | `line` | slug | non | Une seule ligne (ex. `rfn-447000`). |
 | `type` | type d'événement | non | Mêmes types que `line_events`. |
-| `source` | chaîne, 64 au plus | non | `wikipedia`, `wikidata`, `ohm`, `lignes-oubliees`, `archeoferroviaire`, `osm`, `heritage`, `manual`… |
+| `source` | chaîne, 64 au plus | non | `wikipedia`, `wikidata`, `ohm`, `lignes-oubliees`, `osm`, `heritage`, `manual`… |
 | `department` | code INSEE en majuscules | non | `29`, `2A`, `974` : lignes citant ce département ou y desservant une gare. |
 | `region` | code INSEE de la région | non | `53`, `84`, `01` : lignes citant l'un de ses départements ou y desservant une gare. Codes et noms : `list_departments`. |
 | `from`, `to` | année `AAAA` ou date `AAAA-MM-JJ` | non | Période, bornes incluses (une année va du 1er janvier au 31 décembre). |
@@ -456,11 +543,17 @@ Chaque événement : `id`, `when` (date rédigée), `type`, `date`, `date_precis
 | `limit` | entier 1 à 60 | non | Médias par appel (20 par défaut). |
 | `cursor` | chaîne opaque | non | Page suivante. |
 
-Chaque média : `title`, `caption`, `thumb_url`, `display_url`, `source_url` (page d'origine),
+Chaque média : `title`, `caption`, `captions`, `thumb_url`, `display_url`, `source_url` (page d'origine),
 dimensions, `depicted_year`, `author`, `license`, `license_url`, `attribution`, `rights_status`,
-`commercial_ok`, `share_alike`, `location`, `subject` (ligne, gare, série ou événement) et
+`commercial_ok`, `share_alike`, `derivatives_ok` (`false` : licence sans modification, image à montrer entière),
+`rights_uncertain` (`true` : licence du fonds incertaine, à signaler),
+`location`, `subject` (ligne, gare, série ou événement) et
 `contribution_id` (numéro de la contribution validée qui a publié l'image, `null` pour un import).
-Une image proposée et encore en attente de validation n'est jamais renvoyée. **Affichez toujours
+`captions` (`fr`, `en`, `de`, seules les langues écrites, sinon `null`) est la légende par langue des images proposées par les
+contributeurs : montrez celle de la langue de l'utilisateur, à défaut `caption`. Pour une image Commons, `caption` reste la légende de
+Commons (sa langue n'est pas connue) et `captions` ne porte que les ajouts en anglais et en allemand ; elle n'a jamais de `fr`.
+Une image proposée et encore en attente de validation n'est jamais renvoyée, ni une image sous licence non commerciale
+quand l'instance les masque (réglage `VFF_MEDIA_SHOW_NON_COMMERCIAL`). **Affichez toujours
 `attribution` et le lien `source_url` avec l'image.**
 
 ```json
@@ -504,6 +597,8 @@ Renvoie `era_year` et `lines` : `slug`, `code`, `name`, `network`, `historical_o
 | `region` | code INSEE de la région | non | Gares de ses départements. Codes et noms : `list_departments`. |
 | `era` | décennie 1830 à 2030 | non | Statut à cette ère ; gares absentes de l'ère exclues. |
 | `flagged` | booléen | non | Position à vérifier. |
+| `heritage` | booléen | non | Seulement les gares dont le bâtiment voyageurs ou un ouvrage est classé ou inscrit aux monuments historiques, ou labellisé Architecture contemporaine remarquable. |
+| `accessible` | booléen | non | Seulement les gares accessibles au moins en partie aux personnes à mobilité réduite d'après SNCF Gares & Connexions (détail : `station_accessibility`). |
 | `sort` | `name`, `city`, `opened`, `closed` | non | Tri (valeurs manquantes en dernier). |
 | `order` | `asc`, `desc` | non | Sens du tri. |
 | `facets` | booléen | non | Ajoute le nombre de gares par statut (`facets`) et par département (`department_facets`, sans le filtre `department`). |
@@ -511,7 +606,7 @@ Renvoie `era_year` et `lines` : `slug`, `code`, `name`, `network`, `historical_o
 | `cursor` | chaîne opaque | non | Page suivante. |
 
 Chaque gare : `slug`, `name`, `type`, `status`, `city`, `department_code`, `uic_code`,
-`wikidata_id`, `opened_at`/`closed_at` et leur précision, `closed_after`, `lat`, `lng`,
+`wikidata_id`, `opened_at`/`closed_at` et leur précision, `opened_after` (ouverte après cette année, précision `range`), `closed_after`, `lat`, `lng`,
 `position_flagged`, `sources_count`, `lines` (10 au plus) et `lines_more`, `vff_url`.
 
 ```json
@@ -640,7 +735,7 @@ Mêmes filtres, mêmes tris et mêmes données que `GET /api/v1/accidents` (serv
 | `department` | code INSEE en majuscules | non | Département actuel du lieu (`91`, `2A`, `974`). |
 | `region` | code INSEE de la région | non | Lieu dans l'un de ses départements (`11`). Codes et noms : `list_departments`. |
 | `station` | slug | non | Accidents dont cette gare est la gare la plus proche du lieu (10 km au plus) ; gare inconnue : erreur. |
-| `kind` | nature | non | `collision`, `derailment`, `level_crossing`, `fire`, `explosion`, `structure_failure`, `attack`, `person_struck`, `runaway`, `incident`, `other`. |
+| `kind` | nature | non | `collision`, `derailment`, `level_crossing`, `fire`, `explosion`, `structure_failure`, `attack`, `war_action`, `person_struck`, `runaway`, `incident`, `other`. |
 | `review` | `ok`, `to_review` | non | Fiches dont la date et le lieu sont confirmés (BEA-TT ou deux sources indépendantes), ou « à vérifier ». |
 | `min_deaths` | entier, 0 ou plus | non | Bilan connu d'au moins ce nombre de morts (exclut les bilans inconnus). |
 | `has_line` | booléen | non | `true` : rattachés à une ligne VFF ; `false` : sans ligne (lieu inconnu). |
@@ -685,7 +780,7 @@ plus `lines` (lignes rattachées, la principale d'abord : `line`, `is_primary`, 
 `trains`, `toll_source_url`, `wikipedia` (articles par langue), `sources` (`provider`, `role`, `title`, `url`,
 `license`, `license_url`, `license_status`, `retrieved_at`, `facts` lus dans la source), `review` (`status` et
 `notes` : `code`, `label` dans la langue demandée, `detail`) et `provenance` (fournisseur de chaque fait retenu),
-avec `review_note` si la fiche est « à vérifier ». Accident inconnu : erreur `accident_not_found`.
+avec `review_note` si la fiche est « à vérifier ». Accident inconnu : erreur `accident_not_found`. Le slug d'un doublon fusionné dans une autre fiche renvoie la fiche retenue (son `slug` fait foi).
 
 `context` : contexte sourcé (`vff:enrich-accidents`), rédigé par VFF à partir de documents lus, dans la langue
 demandée. `checked_on` (date de la recherche) ; `sections` (`circumstances`, `course`, `victims`, `causes`,
@@ -693,7 +788,7 @@ demandée. `checked_on` (date de la recherche) ; `sections` (`circumstances`, `c
 `references` (documents : `key`, `provider`, `kind`, `reliability`, `title`, `publisher`, `author`, `published`,
 `locator`, `url`, `access` = `open`, `paywall` ou `link_only`, `consulted_on`, `note`, `license`, `license_status`) ;
 `images` (Wikimedia Commons : `image_url`, `author`, `license`, `caption`, `attribution`) ; `corrections` (champ,
-valeur d'avant, valeur retenue, raison). Les courtes citations servies par l'API REST et GraphQL (`quote`) ne le sont
+valeur d'avant, valeur retenue, raison, `single_source` : vrai quand la valeur ne repose que sur la liste des accidents de Wikipédia et reste à confirmer). Les courtes citations servies par l'API REST et GraphQL (`quote`) ne le sont
 pas ici (décision Q22). Listes vides si la fiche n'a pas de contexte. Les fournisseurs de ces documents s'ajoutent au
 bloc d'attribution.
 
@@ -774,8 +869,16 @@ suivent bout à bout (`branches`). Renvoie `line`, `profile` (`basis`, `step_m`,
 puis variations de moins de 3 m ignorées), `rack` (ligne à crémaillère : type, étendue, déclivité la plus forte
 publiée par la source et lien vers l'article de Wikipédia lu ; null pour une ligne à adhérence), `sourced_grade`
 (quand la déclivité mesurée n'est pas publiée pour cause de terrain seul, de tunnel ou de points interpolés : déclivité
-la plus forte selon le champ « pente » de l'infobox de Wikipédia, en ‰, avec le permalien de la révision lue ; null
-sinon, jamais à la place d'une mesure publiée), `terrain_ranges` (parties à l'altitude du terrain), `points` = `[distance_m, altitude_m, pk_m]` le long du parcours, `structures`, `gaps`, `branches`,
+la plus forte selon une source écrite, en ‰, avec `covered_share`, part de la ligne décrite par la source, et `source` :
+`wikipedia`, infobox ou texte de l'article, permalien de la révision lue, CC BY-SA 4.0 ; ou `sncf`, segment le plus
+raide du jeu « Caractéristique des voies et déclivité » de SNCF Réseau, ODbL 1.0, attribution « SNCF Réseau » à citer ;
+null sinon, jamais à la place d'une mesure publiée), `sourced_grade_compared` (quand la déclivité mesurée est publiée et
+qu'une source écrite en donne une : même forme que `sourced_grade` plus `difference_permil`, mesure moins source en ‰,
+servie à côté de la mesure, jamais à sa place), `trace_holes` (vrais trous du tracé de référence, sans les trous
+conventionnels devant les embranchements : `count`, `length_m` à vol d'oiseau, `share` du parcours, `ranges` ; les chiffres
+de `summary` ne portent que sur la partie connue), `terrain_ranges` (parties à l'altitude du terrain), `track_estimate_ranges` (parties à l'altitude de la voie estimée
+d'après le terrain) et `track_estimate` (méthode et erreur mesurée contre le MNT LiDAR HD selon l'écart entre le tracé et la
+voie, null sans point estimé), `points` = `[distance_m, altitude_m, pk_m]` le long du parcours, `structures`, `gaps`, `branches`,
 `stations` (toutes les gares de la ligne, fermées comprises, avec leur PK officiel, leur statut et leur écart au
 parcours), `altitude_sources`, et `altitude_at_pk` si `pk_m` est donné, sans position quand le tracé à cet endroit n'est pas
 redistribuable : `position_withheld`) et `vff_url` (section de la fiche). Le PK
@@ -862,6 +965,161 @@ Renvoie `total` (après les filtres), `limit`, `offset` et `items` : par gare `s
 
 ```json
 {"grade": "disagree", "region": "28", "limit": 20}
+```
+
+### `line_structures` : ouvrages d'art d'une ligne
+
+Même contenu que `GET /api/v1/lines/{line}/structures` (service `LineStructures`), importé par `vff:import-structures` :
+tunnels de 50 m ou plus et ponts de 100 m ou plus de la BD TOPO de l'IGN (tronçons de voie en tunnel ou sur pont), ouvrages
+nommés de la BD TOPO et ouvrages ferroviaires de Wikidata, y compris ceux d'une ligne fermée ou déposée.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `line` | slug ou code | oui | Ligne (slug renvoyé par `search`, ou code SNCF Réseau à 6 chiffres). |
+| `kind` | `tunnel`, `viaduct`, `bridge` | non | Ne garde que ce type d'ouvrage (le résumé reste celui de la ligne). |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `line`, `summary` (`count`, `by_kind`, `tunnel_length_m`, `longest`), `items[]` (`kind`, `name`, `length_m` et
+`length_source`, `pk_start_label`, `pk_end_label`, `built`, `opened`, `closed` en `{date, precision}`, `heritage`, `merimee_ref`,
+`image`, `era_years`, `current`, `sources[]`), `provenance` (avec `mention`) et `vff_url`. Un ouvrage sans nom connu a `name`
+nul : ne pas lui en inventer. Les PK sont estimés sur le profil en long, calé sur les gares : dire « vers le PK ». `current`
+faux : la ligne n'est plus en service à l'ouvrage aujourd'hui (fermée ou déposée). Une liste vide ne prouve pas l'absence d'ouvrage (petits ponts non
+listés).
+
+### `line_infrastructure` : voies et radio sol-train d'une ligne
+
+Même contenu que `GET /api/v1/lines/{line}/infrastructure` (service `LineInfrastructure`). Réseau d'aujourd'hui, par
+portion de points kilométriques, d'après deux jeux de SNCF Réseau (ODbL) importés par `vff:import-sncf-track-regime` et
+`vff:import-sncf-radio` : ni ère, ni date de mise en service.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `line` | slug ou code | oui | Ligne (slug renvoyé par `search`, ou code SNCF Réseau à 6 chiffres). |
+| `include_portions` | booléen | non | Garde le détail par portion (vrai par défaut) ; faux : résumés seulement. |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `line`, `tracks` et `radio`, `provenance` (avec `mention`) et `vff_url`. `tracks.summary` (nul sans portion au
+nombre établi) donne le nombre de voies dominant en longueur (`tracks` : 1 voie unique ou navette, 2 double voie),
+`uniform` (90 % de la longueur décrite ou plus, voie banalisée comprise dans le total), `dominant_share`, `dominant_length_m`, `length_m_by_tracks` et
+`banalised_length_m` ; `tracks.portions` donne `pk_start_label`, `pk_end_label`, `length_m`, `tracks`, `regime` (libellé
+SNCF tel quel) et `banalised`. La voie banalisée ne dit pas le nombre de voies (`tracks` nul) : ne pas en déduire une
+double voie. `radio.systems` donne la longueur par système (`gsm-r`, `gsm-gfu`, `rst-data`, `rst-id`, `rst`), `gsm_r` et
+`gsm_r_length_m` résument le GSM-R, `radio.portions` le détail avec `system` et `label`. Une ligne absente des jeux renvoie
+des listes vides. Raccourcissement : `tracks.portions` et `radio.portions` (`truncated`).
+
+```json
+{"line": "rfn-579000"}
+```
+
+### `line_track_layout` : schéma des voies d'une ligne
+
+Même contenu que `GET /api/v1/lines/{line}/track-layout` (service `TrackLayout`). Réseau d'aujourd'hui seulement. Sources
+par ordre de préférence (champ `source` de chaque objet) : `rinf`, le RINF de l'Agence de l'Union européenne pour les
+chemins de fer (données déclarées par SNCF Réseau, lues par `vff:import-rinf` au point SPARQL public de son graphe de
+connaissances) ; `osm`, OpenStreetMap, là où le RINF ne dit rien ; `vff`, PK des gares, vitesses et passages à niveau de
+SNCF Réseau, déclivités du profil en long. Une source suivante ne fait que compléter : sur une portion décrite par le RINF,
+ses voies principales priment ; les voies de service d'OpenStreetMap restent et remplacent les voies de gare approchées du
+RINF.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `line` | slug ou code | oui | Ligne (slug renvoyé par `search`, ou code SNCF Réseau à 6 chiffres). |
+| `from_pk_m`, `to_pk_m` | entier | non | Portion, PK en mètres (par défaut toute la ligne ; sur une longue ligne, demander une portion). |
+| `kinds` | liste | non | Familles : `operational_points`, `tracks`, `switches`, `signals`, `crossings`, `buffer_stops`, `milestones`, `speeds`, `gradients`. |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `line`, `pk` (étendue servie), `sources[]` (clé, licence, jeu, date de lecture, `attribution`), `operational_points[]`
+(`uopid`, `station_slug`, `kind`), `tracks[]` (`ref` courte : `V1`, `V2`, `VU` pour la voie unique ; `kind` : `running`,
+`siding`, `loop`, `yard`, `crossover`, `spur` ; `lane`, rangée du schéma : 0 voie 1 ou voie unique, 1 voie 2, négatives côté
+voie 1, les deux voies d'un même quai sur des rangées voisines ; `direction`, `max_speed_kmh`), `switches[]`, `signals[]` (`kind` : catégorie d'OpenStreetMap, `unknown` quand
+elle n'est pas dite ; `form`), `crossings[]` (`use` : `road` ou
+`pedestrian`), `buffer_stops[]` (heurtoirs, `track` : voie fermée), `milestones[]` (bornes kilométriques, `label` :
+inscription), `strip.speeds[]` (`main_kmh` : vitesse des voies principales V1, V2, VU, celle de la bande ; `tracks` : voies auxquelles `kmh` s'applique), `strip.gradients[]` (‰
+dans le sens des PK croissants, `tracks` : voies auxquelles la déclivité s'applique), `coverage` (`total_m`, `rinf_m`, `osm_m`, `missing[]`), `counts` (nombre d'objets de chaque
+famille sur la portion, même filtrée par `kinds` : `kinds=operational_points` donne un aperçu léger d'une longue ligne avant
+d'en demander une portion), le bloc d'attribution et `vff_url`.
+`precision` vaut `exact`, `derived` (calculé par VFF) ou `approximate` (une voie de gare du RINF n'a pas de PK propre : elle
+est centrée sur le PK de la gare) : le dire. SNCF Réseau ne déclare au RINF ni aiguillage ni signal : sans OpenStreetMap,
+`switches` et `signals` sont vides et `coverage.missing` le signale ; ce n'est pas une absence sur le terrain. Une ligne non
+décrite renvoie des listes vides ; une source dont une table manque est ignorée. Raccourcissement : listes `tracks`,
+`operational_points`, `switches`, `signals`, `crossings`, `buffer_stops`, `milestones`, `strip.speeds`, `strip.gradients`,
+`coverage.missing` (`truncated`). Mention à reproduire : « RINF data ©
+European Union Agency for Railways » (EUPL 1.2), « © contributeurs OpenStreetMap » (ODbL), SNCF Réseau (ODbL).
+
+```json
+{"line": "rfn-579000", "from_pk_m": 17000, "to_pk_m": 18000}
+```
+
+### `line_rinf_parameters` : paramètres RINF d'une ligne, comparés
+
+Même contenu que `GET /api/v1/lines/{line}/rinf-parameters` (service `RinfParameterComparison`). Ce que le RINF (registre de
+l'infrastructure de l'Agence de l'Union européenne pour les chemins de fer, déclaré par SNCF Réseau et les autres
+gestionnaires, lu par `vff:import-rinf`) déclare pour chaque voie de chaque section de la ligne, par PK, côte à côte avec
+l'autre source de VFF (SNCF Réseau) et l'accord ou le désaccord des deux. Aucune donnée n'est remplacée : quand les sources
+diffèrent, donner les deux valeurs et leur source, sans trancher. Réseau d'aujourd'hui.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `line` | slug ou code | oui | Ligne (slug renvoyé par `search`, ou code SNCF Réseau à 6 chiffres). |
+| `parameters` | liste | non | Paramètres : `electrification`, `max_speed`, `train_protection`, `radio`, `gauging`, `load_capability`, `track_gauge` (par défaut tous). |
+| `disagreements_only` | booléen | non | Ne garder que les portions et les quais en désaccord (`summary` reste complet). |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `line`, `sections[]` (sections du RINF : `national_line`, `rg_troncon`, PK, points d'exploitation `from` et `to`,
+voies), `parameters[]` (`key`, `compared_with` : `sncf` ou null, `summary` en mètres : `rinf_m`, `vff_m`, `agree_m`,
+`disagree_m`, `rinf_only_m`, `vff_only_m`, `kvb_only_m` ; `portions[]` : `rg_troncon`, PK, `status`, `kvb_only`, `rinf` et
+`vff`, chacun avec `key`,
+`values`, `voltage_v`, `frequency_hz`, `speed_kmh`, `tracks`, `source_label`), `platforms` (`summary`, `items[]` : gare, point
+d'exploitation, nom du quai, voie, `status`, `rinf` avec `length_m` et `height_mm`, `vff` avec `label`, `length_m`, PK),
+`sources[]`, le bloc d'attribution et `vff_url`. Règles : électrification, vitesse, contrôle de vitesse et radio sont
+comparés tronçon par tronçon (`rg_troncon`, deux tronçons d'une ligne pouvant avoir des PK communs) quand les tronçons des
+deux sources se correspondent, sur toute la ligne sinon (`rg_troncon` nul) ; la vitesse d'une section du RINF est comparée à la plus forte
+vitesse de SNCF Réseau sur la section ; seuls KVB (KVBP compris), TVM 300, TVM 430, ETCS L1 et L2 sont confrontés (le RINF
+déclare aussi le KVB sur les lignes à grande vitesse, le jeu de SNCF Réseau non : un désaccord dû au seul KVB sur une portion
+à TVM ou ETCS porte `kvb_only` vrai et sa longueur est dans `summary.kvb_only_m` ; la fiche ligne ne le compte pas comme
+un désaccord, le dire ainsi) ; une portion d'une ligne décrite par SNCF
+Réseau absente de son jeu des lignes électrifiées vaut `none` ; voies principales (1, 2, unique) seules quand la section en
+a (« Voie 1 BIS », « Voie 2 ter », « Voie 1 SP de … » n'en sont pas) ; quais d'accord à 5 m près, `length_unknown` quand une
+des deux sources ne donne pas la longueur. Raccourcissement : `sections`, `platforms.items`, `parameters.N.portions` (`truncated`).
+Mention à reproduire : « RINF data © European Union Agency for Railways » (EUPL 1.2), SNCF Réseau (ODbL).
+
+```json
+{"line": "566000", "parameters": ["max_speed", "train_protection"], "disagreements_only": true}
+```
+
+### `station_track_layout` : voies d'une gare
+
+Même contenu que `GET /api/v1/stations/{station}/track-layout` (service `StationTrackLayout`). Réseau d'aujourd'hui
+seulement. Pour chaque ligne qui passe par la gare et dont les voies sont décrites autour d'elle (PK de la gare sur la
+ligne, section du RINF qui finit à un point d'exploitation de la gare, ou voies d'OpenStreetMap rattachées à la gare),
+le schéma des voies de la ligne (`line_track_layout`, mêmes sources et mêmes règles) sur une fenêtre autour de la gare :
+ses voies propres (voies de service d'OpenStreetMap rattachées à la gare, voies du point d'exploitation au RINF sur leur
+longueur déclarée) et son PK, élargies de 200 m de chaque côté, entre 500 m et 2 500 m du PK. Une ligne fermée du passé
+n'a pas de bloc. Les bords de quai : longueur utile et hauteur au-dessus du rail du RINF, PK de la « Liste des quais » de
+SNCF Réseau pour la même ligne et la même voie, le quai de même nom d'abord (`pk_source` `sncf`, `precision` `exact`),
+sinon placés autour du PK de la gare sur leur voie (`pk_source` `vff`, `precision` `approximate`) ou sans PK quand leur
+voie n'est pas dessinée. Une voie que le RINF et SNCF Réseau nomment autrement sur un quai de même nom est la même voie
+(Lyon-Part-Dieu : A du RINF est V2BIS) ; un quai est rangé sous la ligne qui dessine sa voie.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `station` | slug | oui | Gare (slug renvoyé par `search`). |
+| `line` | slug ou code | non | Une seule ligne (slug, ou code SNCF Réseau à 6 chiffres). |
+| `kinds` | liste | non | Familles du schéma de chaque ligne, comme pour `line_track_layout`. |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `station`, `operational_points[]` (UOPID du RINF rattachés à la gare), `lines[]` (`line`, `station_pk_m`,
+`station_pk_label`, `station_pk_source`, `window` en PK de la ligne, `track_layout` au format de `line_track_layout`),
+`platforms[]` (un bord de quai par voie bordée, un quai central en a deux : `ref`, `track_ref`, `line_code`, `track` =
+identifiant de la voie dans le schéma de sa ligne, `pk_from_m`, `pk_to_m`, `length_m`, `height_mm`, `source`, `pk_source`,
+`precision`), `sources[]`, `counts` (lignes, voies, aiguillages, signaux, traversées, heurtoirs, bords de quai), le bloc
+d'attribution et `vff_url` (page `/stations/{slug}/voies`). Dire la précision quand elle n'est pas `exact`. Une gare sans
+voie décrite renvoie `lines` vide (et ses quais s'ils sont connus). Raccourcissement : `platforms` et les listes de chaque
+schéma de ligne (`truncated`). Mentions à reproduire : « RINF data © European Union Agency for Railways » (EUPL 1.2),
+« © contributeurs OpenStreetMap » (ODbL), « Quais : SNCF Réseau, jeu « Liste des quais » » (ODbL).
+
+```json
+{"station": "poitiers"}
 ```
 
 ### `line_greenways` : voies vertes d'une ancienne ligne
@@ -965,8 +1223,10 @@ seuil 9 sur 11), avec deux règles propres au fonds :
   une ligne (le document va aux deux lignes ; au-delà de deux, il est ambigu et ne va à aucune).
 
 Les notices des thèmes qui portent sur des personnes (fichiers des cheminots blessés et tués, contentieux, questions de
-personnel) ne sont jamais rattachées, et la description d'une notice n'est jamais reprise. Précision mesurée le
-22/11/2026 sur deux tirages de 40 notices relues à la main : 78 justes, 2 douteuses, aucune fausse. Une liste vide ne
+personnel) ne sont jamais rattachées, et la description d'une notice n'est jamais reprise (elle est seulement lue, quand le titre ne nomme aucune ligne, pour
+juger le rattachement : raison `read_in_description`, 0 point). Précision mesurée le
+22/11/2026 sur deux tirages de 40 notices relues à la main : 78 justes, 2 douteuses, aucune fausse ; même résultat le
+23/11/2026 pour les notices rattachées par leur description. Une liste vide ne
 veut pas dire que les archives de la SNCF n'ont rien sur la ligne : le jeu de données n'en décrit qu'une partie.
 
 | Paramètre | Type | Obligatoire | Description |
@@ -1004,7 +1264,7 @@ existent).
 
 Liste : `total` et `articles` (`slug`, `title`, `date`, `updated`, `summary`, `lang`, `locales`, `image`, `lines` :
 codes RFN, `stations` : slugs, `path`, `vff_url`). Article : les mêmes champs, plus `author` (toujours l'équipe),
-`disclosure` (lien d'intérêts déclaré, à reprendre avec l'article), `html` (texte, liens internes relatifs au site,
+`disclosure` (engagement de l'équipe sur le sujet de l'article, à reprendre avec l'article), `html` (texte, liens internes relatifs au site,
 sources en notes de fin), `toc`, `lines` et `stations` remplacés par les fiches citées qui existent, `words`,
 `reading_minutes`, `license` et `license_url` (texte sous CC BY-SA 4.0 ; l'image garde sa licence). Erreur :
 `journal_not_found`.
@@ -1096,7 +1356,9 @@ phrase de l'article n'est renvoyée (décision Q22) : le permalien de la révisi
 | `year` | entier 1800 à 2100 | non | Année ramenée à l'ère de la carte : ajoute `era` (`year`, `is_current`) et `in_force`. |
 | `lang` | `fr`, `en`, `de` | non | Langue des messages. |
 
-Renvoie `line`, `history` (tous les faits sûrs, du plus ancien au plus récent), avec `year` : `era` et `in_force`, les
+Renvoie `line`, `history` (tous les faits sûrs, du plus ancien au plus récent), `corrections` (faits relevés que des
+documents contredisent, jamais dans `history` ni `in_force` : `system`, `date`, `date_precision`, `section`, `original`,
+`action`, `reason`, `quote`, `sources`, comme la clé `corrections` de l'API REST ; liste vide sinon), avec `year` : `era` et `in_force`, les
 faits encore en vigueur au 31 décembre de l'année de l'ère (aujourd'hui pour l'ère courante), ceux que dessine le calque
 « Signalisation » de la carte à cette époque. Un fait plus récent du même groupe (cantonnement, TVM, ETCS, KVB) qui
 porte sur toute la ligne ou recouvre sa portion placée le remplace ; un fait sans portion connue ne remplace rien, et un
@@ -1106,6 +1368,34 @@ remplacement que l'article ne date pas reste invisible. Puis `provenance` (Wikip
 ```json
 {"line": "rfn-905000", "year": 1990}
 ```
+
+
+### `line_speeds` : vitesses maximales d'une ligne
+
+Mêmes données que `GET /api/v1/lines/{line}/speeds` (service `LineSpeeds`), sans les phrases de l'article :
+`ranges` (vitesse maximale nominale par tranche de PK de SNCF Réseau, jeu `vitesse-maximale-nominale-sur-ligne`,
+ODbL ; tranches voisines de même vitesse réunies ; ère courante seulement), `summary` (vitesses la plus haute et la
+plus basse, longueur couverte, longueur par vitesse) et `history` (changements datés relevés dans l'article Wikipédia
+de la ligne : `kind` raise, lower, opening ou state, `speed_kmh`, `previous_speed_kmh`, date et précision,
+fiabilité high ou medium, portion, permalien de la révision lue).
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `line` | slug ou code | oui | Ligne (slug renvoyé par `search`, ou code SNCF Réseau à 6 chiffres). |
+
+### `line_electrification_history` : histoire de l'électrification d'une ligne
+
+Mêmes données que `GET /api/v1/lines/{line}/electrification-history` (service `LineElectrificationHistory`), sans les
+phrases de l'article : `ranges` (tranches de PK électrifiées aujourd'hui avec leur tension et leur système `dc`, `ac`,
+`third_rail`, jeu SNCF Réseau `liste-des-lignes-electrifiees`, ODbL), `summary` (état de la ligne, longueur électrifiée,
+longueur par tension) et `history` (mises sous tension, conversions de tension et désélectrifications datées, relevées
+dans les chronologies des articles Wikipédia et dans Wikidata : `kind`, tension seulement si la phrase la cite,
+date et précision, fiabilité high ou medium, portion avec ses PK quand elle est placée, permalien de la révision lue).
+Faits sûrs seulement : travaux, projets, fourchettes de dates et phrases ambiguës sont écartés.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `line` | slug ou code | oui | Ligne (slug renvoyé par `search`, ou code SNCF Réseau à 6 chiffres). |
 
 ### `list_departments` : départements et régions
 
@@ -1125,6 +1415,532 @@ lieu).
 
 ```json
 {"region": "53"}
+```
+
+### `what_was_here` : ce qui passait ici en telle année
+
+Répond à « qu'est-ce qui passait ici en 1930 ? » à partir de coordonnées. L'état des lignes et des gares est celui de
+l'ère de la carte qui contient l'année ou la précède (`era`) ; les événements, le matériel, la signalisation et les
+accidents utilisent l'année exacte (`year`).
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `lat` | nombre, -90 à 90 | oui | Latitude WGS 84, en degrés décimaux. |
+| `lng` | nombre, -180 à 180 | oui | Longitude WGS 84, en degrés décimaux. |
+| `year` | entier 1800 à 2100 | non | Année (l'année en cours par défaut). |
+| `radius_m` | entier 50 à 5 000 | non | Rayon de recherche (1 000 m par défaut). |
+| `max_lines` | entier 1 à 20 | non | Lignes renvoyées au plus (8 par défaut). |
+| `lang` | `fr`, `en`, `de` | non | Langue des libellés. |
+
+Renvoie `point`, `year`, `era` (`year`, `is_current`, `snapshot`), puis :
+
+- `lines`, la plus proche d'abord : `slug`, `name`, `code`, `distance_m`, `pk_m` (PK estimé au droit du point, `null`
+  sans PK), `status` à l'ère, `traffic`, `heritage`, `electrified`, `voltage_v`, `max_speed_kmh`, `gauge_mm` (nul quand seule
+  une source à usage non commercial le donne),
+  `geometry_withheld`, `signalling_in_force` (mises en service datées en vigueur au 31/12 de l'année, faits sûrs
+  seulement, forme compacte de `signalling_history`), `materials` (séries dont une période de circulation datée couvre
+  l'année : `period`, `certainty` = `dated_period`, `open_end` ou `open_start`, `source`, `source_url` ; une borne
+  absente est remplacée par l'année de mise en service ou de retrait de la série, sinon une période « jusqu'en 2021 »
+  couvrirait 1930), `events` (5 au plus, mêmes champs que `line_events`), `url` ;
+- `stations` (10 au plus) : `slug`, `name`, `city`, `distance_m`, `status` à l'ère, `status_label`, `uncertain`, `url` ;
+- `accidents` publiés de l'année dans le rayon (10 au plus) : `slug`, `name`, `date`, `when`, `kind`, `deaths`,
+  `injuries`, `review_status` (`to_review` : ne pas présenter comme sûr), `distance_m`, `url` ;
+- `links.map` : la carte de l'ère centrée sur le point.
+
+Tracé non redistribuable (`geometry_withheld: true`) : comme `locate_on_line`, il est cherché autour du centre de la
+maille de 0,001 degré du point, dans 200 m au moins ; `distance_m` vaut `null` et `pk_m` est arrondi à 100 m, pour
+qu'une grille de requêtes ne redessine pas le tracé.
+
+```json
+{"lat": 45.6484, "lng": 0.1562, "year": 1930}
+```
+
+### `network_in_area` : le réseau d'une zone à une époque
+
+Version locale de `network_at_era` : les longueurs sont mesurées sur la partie des tronçons comprise dans la zone.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `south`, `west`, `north`, `east` | nombres | rectangle | Bords du rectangle en degrés WGS 84 (0,01° à 1° de haut, 0,01° à 1,5° de large). |
+| `lat`, `lng`, `radius_km` | nombres | cercle | Centre et rayon (1 à 50 km). Rectangle ou cercle, pas les deux. |
+| `year` | entier 1800 à 2100 | non | Année ramenée à l'ère de la carte (aujourd'hui par défaut). |
+| `max_lines` | entier 1 à 200 | non | Lignes renvoyées au plus (50 par défaut). |
+| `max_stations` | entier 0 à 300 | non | Gares renvoyées au plus (100 par défaut). |
+| `lang` | `fr`, `en`, `de` | non | Langue des libellés. |
+
+Renvoie `area`, `era`, `totals` (`open_km`, `closed_km`, `gone_km`, `electrified_km`, `open_km_by_traffic`),
+`lines_total` et `lines` (la plus longue d'abord : `open_km`, `closed_km`, `gone_km`, `electrified_km`,
+`main_traffic`, `url`), `stations_total`, `stations_by_status` et `stations` (ouvertes d'abord : `status`,
+`status_label`, `uncertain`, `url`), `links.map`. Aucune géométrie. Erreurs : `invalid_area` (zone incomplète, à
+l'envers ou rectangle et cercle à la fois), `area_too_large`, `area_too_small` (une suite de zones minuscules
+redessinerait un tracé non redistribuable par ses longueurs), `era_not_found`.
+
+```json
+{"lat": 45.83, "lng": 1.26, "radius_km": 30, "year": 1930}
+```
+
+### `compare_line_eras` : une ligne à deux époques
+
+Version par ligne de `compare_eras`. Les deux années sont ramenées à leur ère et remises dans l'ordre chronologique.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `line` | slug ou code | oui | Ligne (slug renvoyé par `search`, ou code SNCF Réseau à 6 chiffres). |
+| `from`, `to` | entiers 1800 à 2100 | oui | Les deux années, dans n'importe quel ordre. |
+| `max_events` | entier 0 à 200 | non | Événements renvoyés au plus (30 par défaut ; 0 : comptes seulement). |
+| `max_stations` | entier 0 à 200 | non | Gares ouvertes et fermées renvoyées au plus (50 par défaut). |
+| `lang` | `fr`, `en`, `de` | non | Langue des libellés. |
+
+Renvoie `from` et `to` (`year`, `snapshot`, `in_service_km`, `by_category_km` des phases de la fiche, `stations` par
+état, `signalling_in_force`), `changes` (`in_service_km`, `by_category_km` en écart, `stations_opened` et
+`stations_closed` avec leurs totaux), `events_total`, `events_by_type` et `events` (entre le 31/12 de `from` et `to`).
+Erreurs : `line_not_found`, `era_not_found`, `same_era`.
+
+```json
+{"line": "rfn-610000", "from": 1930, "to": 1990}
+```
+
+### `line_stops` : gares d'une ligne à une époque, et GTFS
+
+Mêmes données que `GET /api/v1/lines/{line}/stops` (table `line_stops`, modèle GTFS `stop_times.txt` sans horaires).
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `line` | slug ou code | oui | Ligne. |
+| `year` | entier 1800 à 2100 | non | Année ramenée à l'ère (aujourd'hui par défaut). |
+| `only_open` | booléen | non | Seulement les gares ouvertes à cette ère (`active`, `tourist`, `no_commercial`). |
+| `lang` | `fr`, `en`, `de` | non | Langue des libellés. |
+
+Renvoie `era`, `count`, `counts` (par état), `stops` (`position`, `pk_m`, `pk_label`, `status`, `status_label`,
+`is_terminal`, `station` : `slug`, `name`, `type`, `city`, `lat`, `lng`, `url`) et `gtfs` (`url` de l'archive GTFS
+statique de l'ère, `GET /api/v1/eras/{year}/gtfs.zip`, licence ODbL 1.0, crédit). L'archive elle-même n'est pas
+renvoyée : elle se télécharge par l'API REST.
+
+```json
+{"line": "610000", "year": 1930, "only_open": true}
+```
+
+### `station_aerial` : vues aériennes historiques d'une gare
+
+Mêmes données que `GET /api/v1/stations/{station}/aerial` : une vue de 500 m sur 300 m centrée sur la gare pour
+chaque période des photographies de l'IGN (1950-1965, 1965-1980, 1980-1995).
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `station` | slug | oui | Gare (slug renvoyé par `search`). |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `count` et `views` : `period`, `from`, `to`, `url` (image JPEG servie par VFF, adresse absolue ; 404 hors
+couverture), `layer`, `attribution`, `license` et `license_url` (Licence Ouverte 2.0), `source_url` (« Remonter le
+temps »), `commercial_ok`, `derivatives_ok`. Liste vide quand l'instance désactive les vues aériennes.
+
+```json
+{"station": "angouleme"}
+```
+
+### `station_attendance` : fréquentation annuelle d'une gare
+
+Mêmes données que `GET /api/v1/stations/{station}/attendance` (service `StationAttendance`) : voyageurs par an depuis 2015
+d'après les jeux « Fréquentation en gares » de SNCF Gares & Connexions (ODbL).
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `station` | slug | oui | Gare (slug renvoyé par `search`). |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `attendance` (nul quand les jeux n'en donnent aucune pour la gare : cela ne veut pas dire « aucun voyageur ») :
+`years[]` (`year`, `passengers`, `footfall`, `non_passengers`, `series`), `latest` (avec `published_year`), `series_break`,
+`sources[]`, `mention`. SNCF écrit que 2025 vient d'autres sources et d'une autre méthode de calcul que 2015-2024 : quand
+`series_break` est vrai, la variation entre 2024 et 2025 ne se présente pas comme une hausse ou une baisse réelle.
+
+```json
+{"station": "angouleme"}
+```
+
+### `station_accessibility` : accessibilité et services d'une gare
+
+Mêmes données que `GET /api/v1/stations/{station}/accessibility` (service `StationAccessibility`) d'après SNCF Gares & Connexions et
+SNCF Voyageurs (ODbL) : accès des personnes à mobilité réduite, ascenseurs et leur état publié, équipements (boucle magnétique,
+bandes d'éveil, toilettes), assistance en gare, guichet, stationnement vélo sécurisé.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `station` | slug | oui | Gare (slug renvoyé par `search`). |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `accessibility` (nul quand les jeux n'ont rien pour la gare) : `access` (`mobility` : `partial`, `none` = non déclarée accessible
+par SNCF, ou nul ; `step_free`, `tactile_guidance`, `quays`), `elevators` (`count`, `status` avec `state_at`, `ok`, `ko`, `unknown`,
+`items[]`), `amenities[]`, `assistance`, `sales`, `bike_parking`, `datasets[]`, `mention`. Précautions : une absence d'équipement ne prouve
+rien ; l'état des ascenseurs est celui de la lecture (`state_at`), non contractuel : toujours dire la date ; ne jamais écrire
+« inaccessible » pour `mobility` = `none`.
+
+```json
+{"station": "limoges-benedictins"}
+```
+
+### `station_timetable` : desserte d'une gare un jour ouvrable type
+
+Mêmes données que `GET /api/v1/stations/{station}/timetable` (service `Timetables`) : les trains de voyageurs qui s'arrêtent dans
+la gare un mardi type (semaine sans jour férié, mardi dont le nombre de trains est la médiane des mardis proches), d'après les
+horaires théoriques ouverts de SNCF Voyageurs (TER, Intercités, TGV INOUI, OUIGO), de Transilien et, pour quelques gares du Sud, de
+ZOU ! (SNCF Open Data et transport.data.gouv.fr, ODbL). Rattachement par le code UIC de l'arrêt, à défaut par son nom et sa position.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `station` | slug | oui | Gare (slug renvoyé par `search`). |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `timetable` (nul quand aucun train de voyageurs ne s'arrête dans la gare ce jour-là : gare fermée, desservie par des cars,
+saisonnière, hors des horaires lus comme la Corse ; ce n'est pas une preuve de fermeture) : `service_date`, `trains` (chacun compté
+une fois), `by_type` (`ter`, `intercites`, `tgv`, `transilien`, `other`), `first` et `last` (`HH:MM`), `directions[]` (les deux sens :
+`heading`, `trains`, `by_type`, `first`, `last`, `destinations[]` ou `origins[]` sur un terminus), `destinations[]`, `feeds[]`
+(version, jour lu, fin de validité, licence), `method`, `mention`. Horaires théoriques : travaux, suppressions et retards ne sont pas
+connus ; la desserte d'un week-end ou des vacances est différente. Toujours donner `service_date` avec le chiffre.
+
+```json
+{"station": "limoges-benedictins"}
+```
+
+### `line_timetable` : trains par jour sur une ligne
+
+Mêmes données que `timetable` de `GET /api/v1/lines/{line}` : le nombre de trains de voyageurs par jour sur la ligne, le même mardi
+type. Un train compte une fois par ligne dont il parcourt au moins deux gares consécutives ; un train qui emprunte plusieurs lignes
+compte sur chacune, les chiffres de deux lignes ne s'additionnent donc pas.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `line` | slug | oui | Ligne (slug renvoyé par `search`). |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `timetable` (nul quand aucun train de voyageurs ne parcourt la ligne ce jour-là) : `service_date`, `trains`, `by_type`, `mention`.
+
+```json
+{"line": "paris-austerlitz-a-bordeaux-saint-jean"}
+```
+
+### `station_heritage` : patrimoine d'une gare
+
+Mêmes données que `GET /api/v1/stations/{station}/heritage` (service `StationHeritage`) : bâtiment voyageurs et ouvrages
+protégés (monument historique classé ou inscrit, label Architecture contemporaine remarquable, Inventaire général),
+d'après la base Mérimée du ministère de la Culture (Licence Ouverte 2.0) et Wikidata (CC0).
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `station` | slug | oui | Gare (slug renvoyé par `search`). |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `heritage` (nul quand VFF ne connaît aucun patrimoine pour la gare) : `items[]` (bâtiment voyageurs d'abord :
+`element`, `protection`, `protection_date`, `scope`, `architects[]`, `built`, `style`, `reference`, `image`, `source`,
+`match_method`, `provenance`), `protected`, `attribution`. `match_method` dit comment la gare a été trouvée : `wikidata` est
+sûr, `name-commune` et `proximity` se présentent avec prudence.
+
+```json
+{"station": "limoges-benedictins"}
+```
+
+### `on_this_day` : ce jour-là
+
+Mêmes données que `GET /api/v1/on-this-day` et la page `/on-this-day` (service `OnThisDay`) : ce qui s'est passé un jour du
+calendrier les années précédentes, trié par année. Seuls des faits dont la date est connue au jour sont servis, avec au moins
+une source publiable ; les accidents « à vérifier » ne sont pas servis.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `month`, `day` | entiers | non | Mois (1 à 12) et jour du mois ; ensemble ou pas du tout (par défaut : aujourd'hui). 29 février accepté. |
+| `types` | liste | non | `milestone`, `opening`, `reopening`, `closure`, `electrification`, `signalling`, `demolition`, `accident`. |
+| `lang` | `fr`, `en`, `de` | non | Langue des libellés. |
+
+Renvoie `day` (« MM-JJ »), `count`, `facts[]` (`subject`, `kind`, `traffic`, `year`, `years_ago`, `date`, `when`, `title`,
+`detail`, `deaths`, `path`, `line` ou `station`, `sources[]`) et `coverage` (jours de l'année qui ont au moins un fait).
+
+```json
+{"month": 11, "day": 23}
+```
+
+### `network_chronology` : chronologie du rail en France
+
+Mêmes données que `GET /api/v1/chronology` et la page `/chronology` (service `NetworkChronology`, calculé par commande puis
+gardé en cache : `computed_at`). Sans `year` ni `decade` : le panorama par décennie ; avec `decade` : les comptes de chaque
+année, sans les faits ; avec `year` : les faits détaillés de l'année, paginés. Les faits d'une source dont les faits ne sont
+pas publiés (dont toute source à usage non commercial) sont comptés dans `hidden`, jamais détaillés.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `year` | entier | non | 1827 à aujourd'hui ; exclusif avec `decade`. |
+| `decade` | entier | non | Multiple de 10 (1820 à la décennie en cours). |
+| `types` | liste | non | `milestone`, `opening`, `reopening`, `closure`, `electrification`, `signalling`, `material`, `accident`. |
+| `region` | texte | non | Code INSEE de la région (voir `list_departments`) ; jalons et matériel n'ont pas de région. |
+| `limit`, `offset` | entiers | non | Avec `year` : pagination des faits (40 par défaut, 100 au plus). |
+| `lang` | `fr`, `en`, `de` | non | Langue des textes rédigés. |
+
+Renvoie `computed_at`, `filters`, puis `decades[]` (`decade`, `shown`, `hidden`), `years[]` (`year`, `counts` par type :
+`shown`, `hidden`, `km`) ou, avec `year`, `counts`, `total`, `has_more` et `facts[]` (`id`, `kind`, `traffic`, `date` à lire
+avec `precision`, `when`, `title`, `text`, `line`, `sections`, `km`, `deaths`, `units`, `path`, `regions`, `sources[]`).
+Les accidents (au moins 5 morts) se reprennent avec sobriété.
+
+```json
+{"year": 1938, "types": ["closure"], "region": "53"}
+```
+
+### `tourist_railways` : chemins de fer touristiques et vélorails
+
+Mêmes données que `GET /api/v1/tourist-railways` et la page `/tourist-railways` (service `TouristRailways`) : les exploitations
+en activité aujourd'hui, état actuel seulement (ni saison ni horaires). Un champ `null` est inconnu, jamais « aucun ».
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `type` | texte | non | `steam`, `railcar`, `tram`, `rack`, `velorail`, `train`. |
+| `region` | texte | non | Nom exact de la région, tel que listé dans `regions` de la réponse. |
+| `greenways` | booléen | non | Ajouter les voies vertes sur ancienne voie (OpenStreetMap, ODbL, 5 km au moins) ; vide avec `type`. |
+| `limit`, `offset` | entiers | non | Pagination (40 par défaut, 100 au plus). |
+| `lang` | `fr`, `en`, `de` | non | Langue des libellés. |
+
+Renvoie `total`, `has_more`, `railways[]` (`name`, `type`, `operator`, `gauge_mm`, `length_m`, `start_year`, `regions`,
+`departements`, `lines[]`, `website`, `wikipedia_url`, `wikidata`, `lat`, `lng`, `origin`, `sources` par fait), `regions`,
+`types` et `sources` (libellé, adresse, licence de chaque clé citée).
+
+```json
+{"type": "steam", "region": "Occitanie"}
+```
+
+### `preserved_rolling_stock` : matériel roulant préservé
+
+Mêmes données que `GET /api/v1/materials/preserved` et `GET /api/v1/materials/{material}/preserved`, et la page
+`/materials/preserved` (service `PreservedRollingStock`, fichier versionné `database/data/preserved_rolling_stock.php`).
+La liste est celle des sources (Wikipédia, base Palissy, Wikidata), pas un inventaire : un exemplaire absent n'est
+pas démoli pour autant, et l'état est celui que rapporte la source à sa date de lecture (`coverage_note`).
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `material` | texte | non | Slug d'une série (`241-p`) : ses exemplaires (`units`). Sans lui : les lieux et leurs pièces (`venues`). |
+| `venue_type` | texte | non | `museum`, `association`, `tourist_railway`, `site`. |
+| `venue` | texte | non | Slug d'un lieu (`cite-du-train`) ; pas avec `material`. |
+| `state` | texte | non | `running`, `exposed`, `restoration`, `stored` (état dit par la source ; sans filtre, les états inconnus sont gardés). |
+| `protected` | booléen | non | `true` : pièces classées ou inscrites monuments historiques (pas les déclassées) ; `false` : les autres. |
+| `limit`, `offset` | entiers | non | Pagination des exemplaires ou des lieux (20 par défaut, 50 au plus). |
+| `lang` | `fr`, `en`, `de` | non | Langue des textes générés. |
+
+Chaque exemplaire ou pièce : `number`, `venue` (`slug`, `name`, `type`, `commune`, `tourist_railway` avec l'adresse
+complète de la ligne touristique sur le site), `where`, `state` (null si la source ne le dit pas), `protection`
+(`kind`, `date`, `year`, `ref`, `url` de la notice Palissy) et `sources` (`key`, `label`, `licence`, `ref`, `url` de la
+version lue). Sans `material`, chaque lieu donne `count` et `pieces` (avec `series` et `title`), et la réponse ajoute
+`figures` (couverture : `units`, `series`, `venues`, `protected`, `with_place`, `others`). `get_material` donne
+`preserved_count`, le nombre d'exemplaires préservés de la série.
+
+```json
+{"material": "241-p"}
+{"venue_type": "museum", "state": "running", "limit": 5}
+```
+
+### `rail_projects` : projets ferroviaires et leurs étapes
+
+Mêmes données que `GET /api/v1/projects` et la page `/projects` (service `RailProjects`, catalogue versionné
+`database/data/projets_ferroviaires.php`) : projets pas encore en service. Une étape `done: false` est une date
+**prévue** par sa source, jamais certaine : « prévue en 2028 selon SNCF Réseau » (`planned_dates_note`). Un projet
+mis en service sort de la liste ; son histoire est alors dans `get_line` et `line_events`.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `state` | texte | non | `study`, `debate`, `dup`, `funding`, `works`, `suspended`. |
+| `kind` | texte | non | `reopening`, `new_line`, `lgv`, `rer`, `electrification`. |
+| `region` | texte | non | Nom exact de la région, tel que listé dans `regions` de la réponse. |
+| `line` | texte | non | Slug, ancien slug ou code à 6 chiffres d'une ligne : projets qui la concernent. Ligne inconnue : erreur `line_not_found`. |
+| `limit`, `offset` | entiers | non | Pagination (20 par défaut, 50 au plus). |
+| `lang` | `fr`, `en`, `de` | non | Langue des textes générés (le `summary` du catalogue reste en français). |
+
+Renvoie `filters`, `total`, `has_more`, `planned_dates_note`, `projects[]` (`id`, `name`, `kind`, `state`, `regions`,
+`porteurs`, `lines`, `summary`, `stages` avec `kind`, `date`, `precision`, `done`, `note`, `source` : `label`, `url`,
+`published` ; `next_stage`, `planned_commissioning`, `checked`), `regions`, `kinds`, `states` et `checked`.
+L'attribution cite le fournisseur reconnu par le domaine du lien de chaque étape (Journal officiel, SNCF…).
+
+```json
+{"kind": "reopening", "state": "works"}
+```
+
+### `station_events` : chronologie d'une gare
+
+Mêmes événements et mêmes filtres que `GET /api/v1/stations/{station}/events`, paginés par curseur. `get_station`
+donne la liste complète sans filtre ; cet outil sert aux longues chronologies et aux questions précises. Les faits
+d'une source à usage non commercial ne sont jamais servis.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `station` | texte | oui | Slug de la gare (ou ancien slug d'une fiche fusionnée, signalé par `redirected`). |
+| `type` | texte | non | `opening`, `closure`, `closure_passenger`, `closure_freight`, `reopening`, `demolition`. |
+| `source` | texte | non | `wikidata`, `wikidata:qualifiers`, `wikipedia`, `ohm`, `osm`, `osm:note`, `correction`, `inferred:line_event`, `inferred:trace`. |
+| `inferred` | booléen | non | `false` : seulement les dates relevées dans une source ; `true` : seulement les dates déduites par VFF. |
+| `from`, `to` | texte | non | Année (`1930`) ou date (`1930-06-15`), bornes incluses. |
+| `order` | texte | non | `asc` (par défaut) ou `desc`. |
+| `limit`, `cursor` | entier, texte | non | 25 par défaut, 100 au plus ; repassez `next_cursor`. |
+| `lang` | `fr`, `en`, `de` | non | Langue des libellés, des dates rédigées et des notes. |
+
+Renvoie `station` (`slug`, `name`), `filters`, `events[]` (`id`, `type`, `label`, `date`, `date_precision`, `when`,
+`is_inferred`, `note`, `source`, `source_ref`, `source_url`, `provenance`), `count`, `has_more`, `next_cursor`.
+
+```json
+{"station": "brest", "inferred": false, "order": "desc"}
+```
+
+### `bibliography` : bibliographie d'une ligne ou d'une gare
+
+Mêmes données que `GET /api/v1/lines/{line}/bibliography` et `GET /api/v1/stations/{station}/bibliography` (service
+`SheetBibliography`, commande `vff:import-bibliography`). Seules les données de la notice sont servies, jamais le contenu
+d'un ouvrage. Rattachement prudent : jamais un ouvrage général sur les chemins de fer ; pour une gare, le titre doit nommer
+la gare et un nom porté par plusieurs gares n'est jamais rattaché. Une liste vide ne prouve pas qu'il n'existe rien.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `line` | texte | l'un des deux | Slug, ancien slug ou code à 6 chiffres de la ligne. |
+| `station` | texte | l'un des deux | Slug (ou ancien slug d'une fiche fusionnée) de la gare. |
+| `limit`, `offset` | entiers | non | Pagination (20 par défaut, 60 au plus : une fiche sert 60 références au plus). |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `line` ou `station`, `total` (références rattachées), `served` (références lisibles, 60 au plus), `offset`, `count`,
+`has_more` et `items[]` (`kind`, `title`, `authors`, `publisher`, `place`, `year`, `isbn`, `journal`, `url`, `source`,
+`match` : `basis`, `provider`, `score`, `reasons`, `origin_url` ; `fetched_on`, `provenance`). Les plus récents d'abord,
+sans date en dernier. Licences : notices de la BnF sous Licence Ouverte (fournisseur `gallica` du registre), à citer avec
+`fetched_on` ; Wikipédia (CC BY-SA 4.0) ; Wikidata (CC0).
+
+```json
+{"line": "rfn-722000"}
+{"station": "limoges-benedictins"}
+```
+
+### `protected_heritage` : patrimoine ferroviaire protégé de tout le réseau
+
+Mêmes données et mêmes filtres que `GET /api/v1/heritage` et la page `/heritage` (service `HeritageIndex`, tables
+`station_heritage`, `structures` et, quand elle existe, `structure_heritage` ; une table absente donne une part vide). Les objets
+seulement recensés à l'Inventaire général n'y sont pas : `station_heritage` donne le détail d'une gare, `line_structures`
+les ouvrages d'une ligne.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `protection` | texte | non | `classified`, `registered`, `acr`. |
+| `object` | texte | non | `building`, `works`, `viaduct`, `bridge`, `tunnel`. |
+| `era` | texte | non | `before_1850`, `1850_1899`, `1900_1944`, `1945_1999`, `from_2000`, `unknown`. |
+| `style`, `architect`, `region` | texte | non | Noms exacts, tels que listés dans `facets`. |
+| `department` | texte | non | Code INSEE du département (ajout du serveur MCP). |
+| `sort` | texte | non | `name` (défaut), `protection_date` (la plus récente d'abord), `built` (la plus ancienne d'abord). |
+| `limit`, `offset` | entiers | non | Pagination (20 par défaut, 50 au plus). |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `filters`, `total`, `total_all`, `offset`, `count`, `has_more`, `items[]` (champs de REST : `id`, `object`, `name`,
+`title`, `protection`, `protection_date`, `scope`, `architects`, `built`, `era`, `style`, `commune`, `department`, `region`,
+`reference`, `image`, `station` ou `line`, `lat`, `lng`), `facets` (`facets.architects` : les 40 plus fréquents,
+`architects_total`) et `heritage_attribution`. L'attribution cite Mérimée (`pop`), Wikidata, l'IGN pour les ouvrages d'art
+et Commons pour les images.
+
+```json
+{"protection": "classified", "object": "viaduct"}
+{"region": "Nouvelle-Aquitaine", "sort": "built", "limit": 10}
+```
+
+### `companies` : compagnies de chemins de fer historiques
+
+Mêmes données que `GET /api/v1/companies` et `GET /api/v1/companies/{company}` (service `CompanyFigures`, cache calculé
+par `vff:compute-company-figures` ; sans calcul : erreur `figures_not_computed`). Une ligne n'est rattachée que par un
+événement daté de concession sourcé : une ligne absente n'est pas « sans compagnie ». Le tracé du réseau (`map`) n'est
+pas servi.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `company` | texte | non | Slug de la compagnie (`nord`, `plm`, `midi`…). Sans lui : la liste et `coverage`. Inconnu : erreur `company_not_found` avec `available`. |
+| `limit`, `offset` | entiers | non | Avec `company` : pagination des lignes rattachées (30 par défaut, 100 au plus). |
+| `lang` | `fr`, `en`, `de` | non | Langue de `summary` et des textes des événements. |
+
+Sans `company` : `computed_at`, `current_year`, `companies[]` (champs de REST, sans `links`) et `coverage`. Avec
+`company` : `company`, `events`, `sources`, `predecessors`, `successors`, `decades`, `peak`, `first_year`, `lines`
+(paginées), `lines_total`, `lines_offset`, `lines_has_more`.
+
+```json
+{}
+{"company": "plm", "limit": 50}
+```
+
+### `get_commune` : le rail d'une commune
+
+Mêmes données que `GET /api/v1/communes/{insee}` et la page `/communes/{insee}-{nom}` (service `CommuneSheet`). Seules
+les communes qui ont une gare ou une ligne ont une fiche. Le serveur accepte aussi le nom de la commune : un nom porté par
+plusieurs communes donne l'erreur `commune_ambiguous` avec `candidates`. Un événement de gare de la chronologie (réouverture,
+fin d'un trafic, démolition) dont la seule source est à usage non commercial n'est pas servi ; les événements de ligne
+sont déjà lus sans ces sources.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `commune` | texte | oui | Code INSEE (`16015`, `2A004`), adresse de la page (`16015-angouleme`) ou nom (`Angoulême`). |
+| `department` | texte | non | Code INSEE du département, pour départager deux communes du même nom. |
+| `limit`, `offset` | entiers | non | Pagination de la chronologie (100 par défaut, 400 au plus). |
+| `lang` | `fr`, `en`, `de` | non | Langue des noms d'accident. |
+
+Renvoie `commune`, `current_era`, `counts`, `stations`, `lines`, `chronology` (paginée : `chronology_total`,
+`chronology_offset`, `chronology_has_more`) et `neighbors`, sans la carte.
+
+```json
+{"commune": "16015"}
+{"commune": "Saint-Sulpice", "department": "81"}
+```
+
+### `department_history` : le rail d'un département
+
+Mêmes données que `GET /api/v1/departments/{department}/history` et `GET /api/v1/stats/departments` (service
+`DepartmentFigures`, cache calculé par `vff:compute-department-figures` ; sans calcul : erreur `figures_not_computed`).
+Le cache ne garde pas la source de chaque date : le serveur ne sert une date de ligne (`opened`, `closed`, `electrified`,
+`milestones.first_opening`, `milestones.reopenings`) que si un événement d'une source servie de la même ligne et de même
+nature la donne ; au même jour elle reste, à la même année seulement elle prend la date et la précision de cet événement,
+sinon elle est nulle (`App\Mcp\Support\ServedLineDates`).
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `department` | texte | non | Code INSEE (`16`, `2A`, `971`) ou nom (`Charente`). Sans lui : le tableau de tous les départements. |
+| `limit`, `offset` | entiers | non | Avec `department` : pagination des lignes (50 par défaut, 200 au plus). |
+| `lang` | `fr`, `en`, `de` | non | Langue des noms d'accident. |
+
+Sans `department` : `computed_at`, `reference_year`, `current_year`, `departments[]`. Avec : `department`, `computed_at`,
+`reference_year`, `current_year`, `closed_share`, `decades`, `milestones`, `lines` (paginées : `lines_total`,
+`lines_offset`, `lines_has_more`), `communes` (les 60 premières, `communes_total`) et `accidents`, sans la carte.
+
+```json
+{"department": "23"}
+{"department": "Charente", "limit": 20}
+```
+
+### `data_coverage` : ce que sait l'encyclopédie
+
+Mêmes mesures que `GET /api/v1/stats/coverage` et la page `/network/coverage` (service `CoverageFigures`, calcul gardé
+en cache). Des comptes calculés par VFF, aucune donnée de fiche.
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `set` | texte | non | `lines`, `stations`, `accidents`, `materials` ou `eras` : cet ensemble seul. |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `set`, `computed_at` et les ensembles (`metrics` : `key`, `unit`, `available`, `total`, `done`, `share`, `open`,
+`levels` ; `by_decade` ; `eras`).
+
+```json
+{"set": "lines"}
+```
+
+### `position_at_pk` : position d'un point kilométrique
+
+Mêmes données que `GET /api/v1/lines/{line}/at-pk` (service `LinePkPosition`) : l'inverse de `locate_on_line`. Les PK
+sont ceux des gares de la ligne à l'ère courante, sinon à la dernière ère où la ligne a des gares. Le point vient du
+profil en long quand son tracé est redistribuable, sinon il est placé en ligne droite entre les deux gares
+(`position_withheld` en dit la raison).
+
+| Paramètre | Type | Obligatoire | Description |
+|---|---|---|---|
+| `line` | texte | oui | Slug, ancien slug ou code à 6 chiffres de la ligne. |
+| `pk` | texte | l'un des deux | PK en kilomètres : `120`, `120,5` ou `120+500`. Illisible : erreur `invalid_pk`. |
+| `pk_m` | entier | l'un des deux | PK en mètres (0 à 5 000 000). |
+| `lang` | `fr`, `en`, `de` | non | Langue des messages. |
+
+Renvoie `line`, `pk_m`, `pk_label`, `in_range`, `bounds`, `at_station` ou `between`, `commune`, `lat`, `lng`,
+`position_method` (`profile`, `stations`, `station`) et `position_withheld`. PK hors de la ligne : erreur
+`pk_out_of_range` avec `bounds` ; ligne sans gare : `no_stops`.
+
+```json
+{"line": "rfn-570000", "pk": "120+500"}
 ```
 
 ## Ressources
@@ -1170,8 +1986,9 @@ donnent l'erreur JSON-RPC `-32602`. Complétion : `lang`, `region` (codes et nom
 | « Combien de kilomètres de voies ferrées en France en 1930, et aujourd'hui ? » | `network_at_era {"year": 1930}` et `network_at_era {"year": 2026}` |
 | « Comment aller de Rennes à Brest en train en 1930 ? » | `historical_route {"from": "rennes", "to": "brest", "year": 1930}` |
 | « Pouvait-on aller de Limoges à Angoulême en 1990 ? Et aujourd'hui ? » | `historical_route` avec `year` 1990 et `compare_year` 2026 : `differences.outcome` répond (`both`, `lost`…) |
+| « Quelles lignes et quels PK entre Rennes et Saint-Malo ? » | `routebook {"from": "rennes", "to": "st-malo"}` : `legs` dans le sens de marche |
 | « How long was the French network in 1950? » (en anglais) | `network_at_era {"year": 1950, "lang": "en"}` |
-| « Puis-je réutiliser ces dates dans une application commerciale ? » | `sources_and_licences {}` : ODbL pour la base, sauf les faits d'un fournisseur à `open_licence: false` (archeoferroviaire : non commercial) |
+| « Puis-je réutiliser ces dates dans une application commerciale ? » | `sources_and_licences {}` : ODbL pour la base, sauf les faits d'un fournisseur à `open_licence: false`, à reprendre avec sa mention (les faits à usage non commercial ne sont jamais servis) |
 | « Quelles lignes du Finistère ont fermé aux voyageurs dans les années 1930 ? » | `network_events {"department": "29", "type": "closure_passenger", "from": "1930", "to": "1939"}` |
 | « Liste les lignes fermées de la Creuse. » | `list_lines {"department": "23", "status": "closed"}` (puis `next_cursor` tant que `has_more`) |
 | « Quelles lignes de Bretagne étaient ouvertes en 1930 ? » | `list_departments {"region": "53"}` si le code n'est pas connu, puis `list_lines {"region": "53", "era": 1930, "status": "open"}` |
@@ -1185,10 +2002,20 @@ donnent l'erreur JSON-RPC `-32602`. Complétion : `lang`, `region` (codes et nom
 | « Combien de kilomètres ont fermé entre 1930 et 1980 ? » | `compare_eras {"from": 1930, "to": 1980}` : lire `changes.closed` et `changes.removed` |
 | « À quel PK de Paris - Brest est ce point (48,10 ; -1,67) ? » | `locate_on_line {"line": "rfn-420000", "lat": 48.10, "lng": -1.67}` |
 | « Une voie verte a-t-elle remplacé la ligne de La Chapelle-Anthenaise à Flers ? » | `line_greenways {"line": "rfn-436000"}` : citer la mention de `provenance` |
+| « La ligne de Beillant à Angoulême est-elle à voie unique, et équipée du GSM-R ? » | `line_infrastructure {"line": "rfn-579000"}` : `tracks.summary`, `radio.systems` ; citer « SNCF Réseau » |
+| « Le RINF et SNCF Réseau disent-ils la même vitesse sur la LGV SEA ? » | `line_rinf_parameters {"line": "566000", "parameters": ["max_speed"], "disagreements_only": true}` : donner les deux valeurs et leur source ; citer « RINF data © European Union Agency for Railways » et « SNCF Réseau » |
+| « Combien de voies et de voies de service à Cognac ? » | `line_track_layout {"line": "rfn-579000", "from_pk_m": 16500, "to_pk_m": 18000}` : `tracks` (kind, ref, precision) ; citer « RINF data © European Union Agency for Railways » |
+| « Combien de quais à Poitiers, et de quelle hauteur ? » | `station_track_layout {"station": "poitiers", "kinds": ["operational_points"]}` : `platforms` (ref, track_ref, length_m, height_mm) ; citer le RINF et SNCF Réseau |
 | « Gallica a-t-il des plans du chemin de fer de Paris au Havre ? » | `line_archives {"line": "rfn-340000", "type": "map"}` : donner `gallica_url` et la mention « Source : gallica.bnf.fr / BnF » |
 | « Les archives de la SNCF ont-elles des photos de la ligne du Mans à Mézidon ? » | `line_archive_records {"line": "rfn-430000", "type": "image"}` : donner `url` et la mention « SNCF, Service Archives Documentation » (ODbL) |
 | « Quel matériel a circulé sur Lunéville - Saint-Dié ? » | `search {"query": "Lunéville"}` puis `materials {"line": "<slug>"}` et `get_material` pour la preuve |
 | « Jusqu'à quand les X 4300 ont-ils roulé sur Lunéville - Saint-Dié ? » | `line_materials {"line": "rfn-67000", "type": "autorail"}` : période de chaque série |
+| « Qu'est-ce qui passait devant la gare d'Angoulême en 1930 ? » | `what_was_here {"lat": 45.6536, "lng": 0.1641, "year": 1930}` : lignes, signalisation, matériel daté, événements et accidents de l'année |
+| « À quoi ressemblait le réseau autour de Limoges en 1930, et aujourd'hui ? » | `network_in_area {"lat": 45.83, "lng": 1.26, "radius_km": 30, "year": 1930}` puis le même appel sans `year` |
+| « Qu'est-ce qui a changé sur Limoges - Angoulême entre 1930 et 1990 ? » | `compare_line_eras {"line": "rfn-610000", "from": 1930, "to": 1990}` : `changes`, puis `events` |
+| « Quelles gares desservait Paris - Brest en 1950 ? » | `line_stops {"line": "420000", "year": 1950, "only_open": true}` ; pour un fichier GTFS, donner `gtfs.url` |
+| « Quelle signalisation avait Paris - Brest en 1990 ? » | `signalling_history {"line": "rfn-420000", "year": 1990}` : lire `in_force` |
+| « À quoi ressemblait la gare de Brest vue d'avion dans les années 1960 ? » | `station_aerial {"station": "brest"}` : montrer la vue 1950-1965 avec son `attribution` |
 
 ## Authentification et quotas
 
@@ -1297,8 +2124,18 @@ La base de VFF est publiée sous **Open Database License (ODbL) 1.0**. En réuti
    OpenStreetMap » et SNCF Open Data, plus les fournisseurs des données renvoyées) ;
 3. publiez sous ODbL toute base de données dérivée que vous diffusez ;
 4. pour un fournisseur à `open_licence: false`, reprenez seulement avec sa mention et le lien de
-   la source (`source_url`) ; les faits venant d'**archeoferroviaire** sont réservés à un usage
-   **non commercial**.
+   la source (`source_url`).
+
+**Sources à usage non commercial.** Les faits d'une source à usage non commercial ne sortent jamais du serveur MCP : ni événement, ni lien, ni texte, ni géométrie, que la source soit
+nommée dans `source` ou seulement par le lien cité (`App\Mcp\Support\NonCommercialSources`, appliqué à
+`line_events`, `network_events`, `get_line`, `compare_line_eras`, `what_was_here`, `station_events`, `get_commune`,
+`department_history`). Une date de gare déduite d'un événement de ligne d'une telle source (`inferred:line_event`)
+ne l'est pas non plus : ni dans `station_events` et la chronologie de `get_station`, ni comme ouverture ou fermeture
+de la gare dans `get_station`, `list_stations` et `get_commune` (`App\Mcp\Support\ServedStationDates` : la date prend
+celle d'un événement servi de même nature et de même année, sinon elle est nulle). Restent servis les faits que VFF
+calcule à partir de ses tracés (état d'un tronçon à une ère, longueur, PK arrondi), sans coordonnée ; le fournisseur
+reste cité dans `attribution`. L'API REST, GraphQL et les données ouvertes appliquent la même règle des dates
+(`App\Support\RedistributableDates`) ; seul le site garde ces dates, avec leur source.
 
 **Tracés.** Le serveur MCP ne renvoie aucune géométrie de tracé : ses réponses donnent des
 points (gares, passages à niveau, accidents, point du tracé retenu par `locate_on_line` quand sa
@@ -1314,15 +2151,12 @@ Les instructions du serveur rappellent ces obligations aux assistants.
 
 - **Accidents sur la carte** (`/api/v1/accidents.geojson`) : GeoJSON volumineux, disponible par l'API REST seulement.
 - **Détail par ligne d'une comparaison d'ères** et **tuiles** de comparaison : par l'API REST
-  (`/api/v1/eras/{year}/compare/{other}/tiles/...`) ; `compare_eras` donne le résumé chiffré.
-- **Chronologie seule d'une gare** (`/api/v1/stations/{slug}/events`) : `get_station` en donne
-  l'essentiel ; pas d'outil dédié paginé.
-- **Gares d'une ligne dans l'ordre des PK** (`/api/v1/lines/{slug}/stops`), **conversion d'un point
-  en PK** (`/api/v1/lines/{slug}/pk`), **signalisation tranche par tranche**
+  (`/api/v1/eras/{year}/compare/{other}/tiles/...`) ; `compare_eras` donne le résumé chiffré et
+  `compare_line_eras` le détail d'une ligne.
+- **Signalisation tranche par tranche**
   (`/api/v1/lines/{slug}/signalling`), **tronçons par ère** (`/api/v1/lines/{slug}/segments`) et
-  **géométries** (GeoJSON, tuiles, GTFS) : disponibles par l'API REST, pas par le serveur MCP
-  (réponses trop volumineuses pour un assistant).
-- **Historique de la signalisation** par époque : pas encore dans les données.
+  **géométries** (GeoJSON, tuiles, archive GTFS, dont `line_stops` donne le lien) : disponibles par l'API REST, pas
+  par le serveur MCP (réponses trop volumineuses pour un assistant).
 - **Tuiles de la signalisation et des passages à niveau** (`/api/v1/eras/{year}/signalling/tiles/...`,
   `/api/v1/level-crossings/tiles/...`) : par l'API REST seulement.
 - **Notifications de changement** : le serveur répond aux questions mais ne prévient de rien. Pour
@@ -1346,7 +2180,7 @@ Les instructions du serveur rappellent ces obligations aux assistants.
   `MediaResource`, `MaterialResource`, `MaterialDetailResource`, `AccidentResource`, `AccidentDetailResource`) ;
   `EraComparison` (comparaison d'ères). Présentation des accidents : `App\Mcp\Support\AccidentView`.
 - Tests : `VFF_TEST_DB=vff_xxx_test bin/php artisan test tests/Feature/Mcp tests/Unit/Mcp`.
-- `tools/list` tient en une seule page (`VffServer::$defaultPaginationLength` = 50) : le défaut du paquet (15) aurait
+- `tools/list` tient en une seule page (`VffServer::$defaultPaginationLength` = 80, 57 outils) : le défaut du paquet (15) aurait
   laissé des outils hors de la première page pour les clients qui ne suivent pas `nextCursor`.
 - Ajouter un outil : une classe dans `app/Mcp/Tools/` qui étend `App\Mcp\Support\VffTool`
   (`rules()`, `arguments()`, `answer()`), déclarée dans `VffServer::$tools`, avec sa description

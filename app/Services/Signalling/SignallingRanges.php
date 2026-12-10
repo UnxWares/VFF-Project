@@ -11,7 +11,8 @@ use Illuminate\Support\Facades\DB;
  *
  * `signalling` est le code principal ; `signalling_systems` liste tous les systèmes de cantonnement
  * installés sur la tranche (deux sur les LGV en ETCS niveau 2 et TVM). Une tranche écrite avant
- * cette colonne (liste vide) reçoit la liste de son seul code.
+ * cette colonne (liste vide) reçoit la liste de son seul code. `rg_troncon` : rang du tronçon de SNCF Réseau (deux
+ * tronçons d'une ligne peuvent partager des PK), null pour une tranche d'une autre source ou écrite avant la colonne.
  */
 final class SignallingRanges
 {
@@ -21,7 +22,7 @@ final class SignallingRanges
      * @return list<array{
      *     pk_start_m: int, pk_end_m: int, pk_start_label: string, pk_end_label: string,
      *     length_m: int, signalling: string, signalling_systems: list<string>,
-     *     train_protection: list<string>, kvb_equipped: bool, source_label: ?string, note: ?string
+     *     train_protection: list<string>, kvb_equipped: bool, source_label: ?string, note: ?string, rg_troncon: ?int
      * }>
      */
     public function forLine(int $lineId, int $eraId, bool $withoutBlockSystems = false): array
@@ -31,7 +32,7 @@ final class SignallingRanges
             ->where('era_id', $eraId)
             ->orderBy('pk_start_m')
             ->orderBy('id')
-            ->get(['pk_start_m', 'pk_end_m', 'signalling', 'signalling_systems', 'train_protection', 'kvb_equipped', 'source_label', 'note'])
+            ->get(['pk_start_m', 'pk_end_m', 'signalling', 'signalling_systems', 'train_protection', 'kvb_equipped', 'source_label', 'note', 'rg_troncon'])
             ->all();
 
         return array_map(function (object $r) use ($withoutBlockSystems): array {
@@ -53,6 +54,7 @@ final class SignallingRanges
                 'kvb_equipped' => (bool) $r->kvb_equipped,
                 'source_label' => $r->source_label,
                 'note' => $r->note,
+                'rg_troncon' => $r->rg_troncon !== null ? (int) $r->rg_troncon : null,
             ];
         }, $rows);
     }

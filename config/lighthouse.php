@@ -1,6 +1,7 @@
 <?php
 
 declare(strict_types=1);
+use App\GraphQL\Subscriptions\SubscriptionRoutes;
 use App\GraphQL\Support\QueryLimitErrorHandler;
 use App\Http\Middleware\LimitApiRequest;
 use App\Http\Middleware\StartGraphQLSession;
@@ -19,7 +20,6 @@ use Nuwave\Lighthouse\Schema\Directives\SanitizeDirective;
 use Nuwave\Lighthouse\Schema\Directives\SpreadDirective;
 use Nuwave\Lighthouse\Schema\Directives\TransformArgsDirective;
 use Nuwave\Lighthouse\Schema\Directives\TrimDirective;
-use Nuwave\Lighthouse\Subscriptions\SubscriptionRouter;
 use Nuwave\Lighthouse\Tracing\ApolloTracing\ApolloTracing;
 use Nuwave\Lighthouse\Validation\ValidateDirective;
 
@@ -471,6 +471,8 @@ return [
          * Any Laravel supported cache driver options are available here.
          */
         'storage' => env('LIGHTHOUSE_SUBSCRIPTION_STORAGE', 'redis'),
+        // VFF : `redis` désigne la connexion REDIS_* (Valkey). Abonnements du type Subscription, refusés
+        // tant que le temps réel est désactivé (config/realtime.php, App\GraphQL\Subscriptions).
 
         /*
          * Default subscription storage time to live in seconds.
@@ -479,7 +481,8 @@ return [
          * Setting this to `null` means the subscriptions are stored forever. This may cause
          * stale subscriptions to linger indefinitely in case cleanup fails for any reason.
          */
-        'storage_ttl' => env('LIGHTHOUSE_SUBSCRIPTION_STORAGE_TTL', null),
+        // VFF : un jour. Reverb ne signale pas les canaux quittés, un abonné parti est oublié au bout d'un jour.
+        'storage_ttl' => env('LIGHTHOUSE_SUBSCRIPTION_STORAGE_TTL', 86400),
 
         /*
          * Encrypt subscription channels by prefixing their names with "private-encrypted-"?
@@ -489,11 +492,15 @@ return [
         /*
          * Default subscription broadcaster.
          */
-        'broadcaster' => env('LIGHTHOUSE_BROADCASTER', 'pusher'),
+        // VFF : Reverb auto-hébergé (connexion `reverb` de config/broadcasting.php) ; `pusher` pour un autre
+        // serveur compatible Pusher, lui aussi auto-hébergé.
+        'broadcaster' => env('LIGHTHOUSE_BROADCASTER', 'reverb'),
 
         /*
          * Subscription broadcasting drivers with config options.
          */
+        // VFF : routes d'App\GraphQL\Subscriptions\SubscriptionRoutes (404 tant que le temps réel est désactivé,
+        // limiteur de l'API publique, pas de webhook sans signature) à la place de celles de Lighthouse.
         'broadcasters' => [
             'log' => [
                 'driver' => 'log',
@@ -501,17 +508,17 @@ return [
             'echo' => [
                 'driver' => 'echo',
                 'connection' => env('LIGHTHOUSE_SUBSCRIPTION_REDIS_CONNECTION', 'default'),
-                'routes' => SubscriptionRouter::class.'@echoRoutes',
+                'routes' => SubscriptionRoutes::class.'@reverb',
             ],
             'pusher' => [
                 'driver' => 'pusher',
                 'connection' => 'pusher',
-                'routes' => SubscriptionRouter::class.'@pusher',
+                'routes' => SubscriptionRoutes::class.'@pusher',
             ],
             'reverb' => [
                 'driver' => 'pusher',
                 'connection' => 'reverb',
-                'routes' => SubscriptionRouter::class.'@reverb',
+                'routes' => SubscriptionRoutes::class.'@reverb',
             ],
         ],
 

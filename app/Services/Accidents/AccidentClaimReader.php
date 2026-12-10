@@ -3,9 +3,14 @@
 namespace App\Services\Accidents;
 
 use App\Enums\AccidentDatePrecision;
+use App\Enums\AccidentReferenceAccess;
+use App\Enums\AccidentReferenceKind;
 use App\Models\Accident;
+use App\Models\AccidentReference;
 use App\Models\AccidentSource;
+use App\Services\Accidents\Context\AccidentContextValidator;
 use App\Services\PlaceNames;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -17,7 +22,8 @@ use Illuminate\Support\Facades\DB;
  *     code INSEE de Wikidata ;
  *   - listes de Wikipédia : nom de commune cité et département, retrouvés dans la table des communes
  *     (une seule commune de ce nom, jamais un choix au hasard) ;
- *   - BEA-TT : commune et département de l'intitulé de l'enquête, retrouvés de la même façon.
+ *   - BEA-TT : commune et département de l'intitulé de l'enquête, retrouvés de la même façon ; quand la page de
+ *     l'enquête a été relue (BeaTtReportTable), la commune et le jour de cette page, avec le rapport cité.
  *
  * Famille d'une source (AccidentClaim), pour la date et pour le lieu : le BEA-TT est officiel ; les
  * articles et listes de Wikipédia forment une seule famille ; Wikidata en forme une autre, sauf pour une
@@ -27,6 +33,10 @@ use Illuminate\Support\Facades\DB;
  * prouve pas son indépendance. Une entrée des listes de Wikipédia en anglais ou en allemand forme sa propre
  * famille (WIKIPEDIA_EDITION) seulement si elle cite une référence qui lui est propre ; sinon elle compte
  * avec Wikipédia.
+ *
+ * Presse numérisée : chaque article lu du contexte (accident_references, nature `press`, accès `open`) dont le
+ * fichier écrit les faits (`facts` : date ou jour relatif à la date de l'article, commune par code INSEE, bilan)
+ * donne une affirmation de la famille PRESS ; un article sans faits écrits ne dit rien au vérificateur.
  */
 final class AccidentClaimReader
 {
@@ -38,13 +48,17 @@ final class AccidentClaimReader
 
     private readonly string $cacheDir;
 
+    private readonly BeaTtReportTable $reports;
+
     /** @param ?string $cacheDir cache des sources (par défaut storage/app/data/accidents) */
     public function __construct(
         private readonly AccidentLocator $locator,
         private readonly BeaTtTitleReader $titles,
         ?string $cacheDir = null,
+        ?BeaTtReportTable $reports = null,
     ) {
         $this->cacheDir = $cacheDir ?? AccidentSourceClient::defaultCacheDir();
+        $this->reports = $reports ?? new BeaTtReportTable;
     }
 
     /** @return list<AccidentClaim> */
@@ -56,6 +70,12 @@ final class AccidentClaimReader
             $precision = isset($facts['date_precision']) ? AccidentDatePrecision::tryFrom((string) $facts['date_precision']) : AccidentDatePrecision::Day;
             $date = isset($facts['date']) && is_string($facts['date']) ? $facts['date'] : null;
             [$commune, $lat, $lng] = $this->place($source, $facts);
+            $report = $source->provider === 'bea-tt' ? $this->reports->find($source->url) : null;
+            if ($report !== null) {
+                // Page de l'enquête relue : son jour et sa commune priment sur ceux du tableau du bilan.
+                $date = $report['date'] ?? $date;
+                $commune = isset($report['commune_insee']) ? $this->communeByInsee($report['commune_insee']) ?? $commune : $commune;
+            }
             $claims[] = new AccidentClaim(
                 sourceId: $source->id,
                 provider: $source->provider,
@@ -71,10 +91,53 @@ final class AccidentClaimReader
                 communeName: $commune?->nom,
                 lat: $lat,
                 lng: $lng,
+                report: $report['report'] ?? null,
             );
+        }
+        foreach ($accident->references as $reference) {
+            $claim = $this->pressClaim($reference);
+            if ($claim !== null) {
+                $claims[] = $claim;
+            }
         }
 
         return $claims;
+    }
+
+    /** Ce qu'un article de presse lu dit de l'accident, d'après les faits écrits par le fichier de contexte. */
+    private function pressClaim(AccidentReference $reference): ?AccidentClaim
+    {
+        $facts = $reference->facts ?? [];
+        if ($facts === [] || $reference->kind !== AccidentReferenceKind::Press || $reference->access !== AccidentReferenceAccess::Open) {
+            return null;
+        }
+        $date = is_string($facts['date'] ?? null) ? $facts['date'] : null;
+        $offset = AccidentContextValidator::RELATIVE_DAYS[$facts['date_relative'] ?? ''] ?? null;
+        if ($date === null && $offset !== null && $reference->published !== null && strlen($reference->published) === 10) {
+            $date = Carbon::parse($reference->published)->subDays($offset)->toDateString();
+        }
+        $commune = is_string($facts['commune_insee'] ?? null)
+            ? DB::selectOne('SELECT code_insee, nom FROM communes WHERE code_insee = ? ORDER BY (type = \'commune-actuelle\') DESC LIMIT 1', [$facts['commune_insee']])
+            : null;
+
+        return new AccidentClaim(
+            sourceId: $reference->id,
+            provider: $reference->provider,
+            role: AccidentReferenceKind::Press->value,
+            dateFamily: AccidentClaim::PRESS,
+            placeFamily: AccidentClaim::PRESS,
+            url: $reference->url,
+            title: $reference->title,
+            retrievedAt: $reference->consulted_on->toIso8601String(),
+            date: $date,
+            datePrecision: $date !== null ? AccidentDatePrecision::Day : null,
+            communeInsee: $commune?->code_insee,
+            communeName: $commune?->nom,
+            lat: null,
+            lng: null,
+            deaths: is_int($facts['deaths'] ?? null) ? $facts['deaths'] : null,
+            deathsProvisional: ($facts['deaths_provisional'] ?? false) === true,
+        );
     }
 
     /**
@@ -98,11 +161,16 @@ final class AccidentClaimReader
 
             return [$read['place'] !== null ? $this->communeByName($read['place'], $read['department']) : null, null, null];
         }
-        if ($source->role === 'list' && isset($facts['place'])) {
+        if (($source->role === 'list' || in_array($source->provider, ['wikipedia-en', 'wikipedia-de'], true)) && isset($facts['place'])) {
             return [$this->communeByName((string) $facts['place'], isset($facts['department']) ? (string) $facts['department'] : null), null, null];
         }
 
         return [null, null, null];
+    }
+
+    private function communeByInsee(string $insee): ?object
+    {
+        return DB::selectOne('SELECT code_insee, nom FROM communes WHERE code_insee = ? ORDER BY (type = \'commune-actuelle\') DESC LIMIT 1', [$insee]) ?: null;
     }
 
     /** La seule commune de ce nom (dans le département quand il est connu), sinon rien. */

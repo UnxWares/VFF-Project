@@ -9,8 +9,19 @@
     import { STATION_STATUS_COLOR } from '$components/Stations/stationStatus.js';
     import { i18n } from '$lib/i18n.js';
     import { decadeOf } from '$lib/typo.js';
+    import { directoryClosing, directoryOpening } from '$lib/stationDates.js';
+    import { effectiveSort, sortOptions, sortParam } from '$lib/directorySort.js';
 
-    let { stations, filters, counts = {}, eras = [], departments = [], overall = 0 } = $props();
+    let {
+        stations,
+        filters,
+        counts = {},
+        eras = [],
+        departments = [],
+        overall = 0,
+        sort_chosen = false,
+        approximate = false,
+    } = $props();
 
     // Les champs partent des filtres reçus puis évoluent avec la saisie : valeur initiale voulue.
     // svelte-ignore state_referenced_locally
@@ -24,17 +35,27 @@
     // svelte-ignore state_referenced_locally
     let flagged = $state(!!filters.flagged);
     // svelte-ignore state_referenced_locally
-    let sort = $state(filters.sort ?? 'name');
+    let heritage = $state(!!filters.heritage);
+    // svelte-ignore state_referenced_locally
+    let accessible = $state(!!filters.accessible);
+    // Tri choisi par le visiteur, '' sinon (pertinence avec une recherche, nom sans : $lib/directorySort.js).
+    // svelte-ignore state_referenced_locally
+    let sort = $state(sort_chosen ? (filters.sort ?? '') : '');
 
     const STATUSES = ['active', 'tourist', 'no_commercial', 'declassified', 'gone', 'planned'];
     const SORTS = [
+        ['relevance', 'sort_relevance'],
         ['name', 'sort_name'],
         ['name-desc', 'sort_name_desc'],
         ['city', 'sort_city'],
         ['opened', 'sort_opened'],
         ['closed', 'sort_closed'],
     ];
-    const hasFilters = $derived(!!(q || status || era || dept || flagged));
+    const shownSort = $derived(effectiveSort(sort, q));
+    const sorts = $derived(sortOptions(SORTS, q));
+    const hasFilters = $derived(
+        !!(q || status || era || dept || flagged || heritage || accessible),
+    );
     const fmt = (n) => (n ?? 0).toLocaleString($i18n.language ?? 'fr');
     const showInferredNote = $derived(
         stations.data.some(
@@ -54,7 +75,9 @@
             era,
             dept,
             flagged: flagged ? 1 : '',
-            sort: sort === 'name' ? '' : sort,
+            heritage: heritage ? 1 : '',
+            accessible: accessible ? 1 : '',
+            sort: sortParam(sort, q),
             ...extra,
         };
         Object.keys(p).forEach(
@@ -83,7 +106,9 @@
         clearTimeout(debounceTimer);
         q = status = era = dept = '';
         flagged = false;
-        sort = 'name';
+        heritage = false;
+        accessible = false;
+        sort = '';
         router.get('/stations', {}, { preserveState: true, replace: true });
     }
 
@@ -100,6 +125,10 @@
         return place ? `${place}, ${type}` : type;
     }
 
+    /** Ouverture de l'annuaire : « entre A et B » pour un intervalle, sinon l'année. */
+    const openedText = (s) =>
+        directoryOpening(s, (key, opts) => String($i18n.t(key, opts)), $i18n.language ?? 'fr');
+
     /** Fermeture : date, « non datée » (seulement encadrée par l'état des lignes) ou rien. */
     function closedText(s) {
         if (s.closed_source === 'vff:eras') {
@@ -108,7 +137,11 @@
                 ? `${base} (${$i18n.t('stations.closed_after', { year: s.closed_after })})`
                 : base;
         }
-        return s.closed_year ? String(s.closed_year) : '';
+        return directoryClosing(
+            s,
+            (key, opts) => String($i18n.t(key, opts)),
+            $i18n.language ?? 'fr',
+        );
     }
 </script>
 
@@ -212,14 +245,33 @@
                     <select
                         id="stations-sort"
                         class="vff-select"
-                        bind:value={sort}
-                        onchange={() => applyFilters(true)}
+                        value={shownSort}
+                        onchange={(e) => {
+                            sort = e.currentTarget.value;
+                            applyFilters(true);
+                        }}
                     >
-                        {#each SORTS as [value, key] (value)}
+                        {#each sorts as [value, key] (value)}
                             <option {value}>{$i18n.t(`stations.${key}`)}</option>
                         {/each}
                     </select>
                 </div>
+                <label class="vff-check wide">
+                    <input
+                        type="checkbox"
+                        bind:checked={heritage}
+                        onchange={() => applyFilters(true)}
+                    />
+                    {$i18n.t('stations.heritage_only')}
+                </label>
+                <label class="vff-check wide">
+                    <input
+                        type="checkbox"
+                        bind:checked={accessible}
+                        onchange={() => applyFilters(true)}
+                    />
+                    {$i18n.t('stations.accessible_only')}
+                </label>
                 <label class="vff-check wide">
                     <input
                         type="checkbox"
@@ -230,6 +282,11 @@
                 </label>
             </DirectoryFilters>
 
+            {#if approximate && stations.data.length}
+                <p class="approximate" role="status">
+                    {$i18n.t('stations.approximate', { query: filters.q })}
+                </p>
+            {/if}
             {#if stations.data.length}
                 <DirectoryTable
                     label={$i18n.t('stations.table_label')}
@@ -292,11 +349,13 @@
                                     </span>
                                 </td>
                                 <td
-                                    class={['num', { blank: !s.opened_year }]}
+                                    class={['num', 'opened', { blank: !s.opened_year }]}
                                     data-label={$i18n.t('stations.col_opened')}
                                 >
                                     {#if s.opened_year}
-                                        {s.opened_year}{#if s.opened_source?.startsWith('inferred')}<span
+                                        {openedText(
+                                            s,
+                                        )}{#if s.opened_source?.startsWith('inferred')}<span
                                                 class="inferred"
                                                 >({$i18n.t('stations.date_inferred')})</span
                                             >{/if}
@@ -358,6 +417,11 @@
 </Layout>
 
 <style>
+    .approximate {
+        margin: 0 0 1rem;
+        color: var(--vff-text-muted);
+    }
+
     main {
         background-color: var(--vff-bg);
     }
@@ -422,7 +486,7 @@
        nom n'était plus lisible : « Lignes minières du Bassin minier du Nord (secteur… »). */
     .line-name {
         display: block;
-        max-width: 30ch;
+        max-width: 18.9em;
         font-size: var(--vff-fs-xs);
         line-height: 1.35;
         color: var(--vff-text);
@@ -457,6 +521,7 @@
         border-style: dotted;
         border-color: var(--vff-text-muted);
     }
+    td.opened,
     td.closed {
         white-space: normal;
     }

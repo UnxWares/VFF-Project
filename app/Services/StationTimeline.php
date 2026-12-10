@@ -171,6 +171,8 @@ final class StationTimeline
 
     public const NOTE_TOURIST_TODAY = 'Desservie aujourd\'hui par un train touristique seulement (correction sourcée)';
 
+    public const NOTE_FREIGHT_TODAY = 'Desservie aujourd\'hui par le fret seulement (correction sourcée)';
+
     public const NOTE_HERITAGE_NO_FREIGHT = 'Ligne seulement touristique à cette époque : plus de fret';
 
     /**
@@ -186,8 +188,8 @@ final class StationTimeline
     }
 
     /**
-     * Statut du jour imposé par une correction « current » : desservie (voyageurs) ou plus
-     * desservie. Le plafond par les lignes (R2) s'applique ensuite comme pour tout statut.
+     * Statut du jour imposé par une correction « current » : desservie (voyageurs), touristique seulement,
+     * fret seul ou plus desservie. Le plafond par les lignes (R2) s'applique ensuite comme pour tout statut.
      *
      * @return array{0: string, 1: string} [statut, note]
      */
@@ -197,6 +199,8 @@ final class StationTimeline
             self::ACTIVE => [self::ACTIVE, self::NOTE_SERVED_TODAY],
             // Seul un train touristique s'y arrête (règle 5 de la desserte du jour) : jamais « voyageurs ».
             self::TOURIST => [self::TOURIST, self::NOTE_TOURIST_TODAY],
+            // Fermée aux voyageurs mais encore desservie par le fret (embranchement, installation terminale).
+            self::FREIGHT => [self::FREIGHT, self::NOTE_FREIGHT_TODAY],
             default => [self::CLOSED, self::NOTE_NOT_SERVED_TODAY],
         };
     }
@@ -759,7 +763,9 @@ final class StationTimeline
      * Événements à rejouer par statusFromEvents() : une fermeture « après Y »
      * n'est pas une date (retirée) ; « dans les années 1980 » est appliquée au
      * 31/12/1989 (la gare est montrée ouverte en 1980, l'ère est rendue
-     * incertaine par unconfirmedNote()).
+     * incertaine par unconfirmedNote()). Une ouverture « après 1890 » (borne
+     * basse d'une ouverture encadrée, openingBounds()) est rejouée au 01/01/1891 :
+     * la gare n'est montrée qu'à partir de là, incertaine jusqu'à la borne haute.
      *
      * @param  array<int, array<string, mixed>>  $events
      * @return array<int, array<string, mixed>>
@@ -771,6 +777,9 @@ final class StationTimeline
             $precision = $e['precision'] ?? 'day';
             if ($precision === self::AFTER && in_array($e['type'], self::CLOSURES, true)) {
                 continue;
+            }
+            if ($precision === self::AFTER && $e['type'] === 'opening') {
+                $e['date'] = sprintf('%04d-01-01', (int) substr((string) $e['date'], 0, 4) + 1);
             }
             if ($precision === self::DECADE && in_array($e['type'], self::CLOSURES, true)) {
                 $e['date'] = sprintf('%04d-12-31', intdiv((int) substr((string) $e['date'], 0, 4), 10) * 10 + 9);
@@ -840,6 +849,8 @@ final class StationTimeline
                 continue;
             }
             $cover = match (true) {
+                // « Ouverte après 1890 » ne prouve la gare ouverte à aucune ère (borne basse seulement).
+                $type === 'opening' && $precision === self::AFTER => null,
                 in_array($type, ['opening', 'reopening'], true) => $firstFrom($y),
                 ! in_array($type, self::CLOSURES, true) => null,
                 $precision === self::AFTER => $firstFrom($y),
@@ -913,5 +924,227 @@ final class StationTimeline
             ! $passengerStatus && $passengerClosed => self::NOTE_UNDATED_FREIGHT,
             default => self::NOTE_UNDATED,
         };
+    }
+
+    // ── Ouvertures encadrées par une correction sourcée ─────────────────────
+    //
+    // Une halte créée après sa ligne sans date connue (Compans : accord pour une
+    // halte annoncé en 1891, halte photographiée avant 1907) a une date démontrée
+    // fausse (celle de la ligne) et aucune date de remplacement. Une correction
+    // sourcée l'encadre (StationCorrections, précision « range ») : deux événements
+    // d'ouverture, « après 1890 » (precision after, date au 31/12/1890) et « avant
+    // 1907 » (precision before, date au 31/12/1907), l'un ou l'autre seul. Même
+    // honnêteté que les fermetures en intervalle (resolveClosure) :
+    //   - la fiche : opened_precision = range, opened_at = la borne haute (sinon la
+    //     première fermeture datée, sinon aujourd'hui), provenance.opened_after =
+    //     l'année de la borne basse moins un an ; jamais une année seule ;
+    //   - les ères : absente jusqu'à la borne basse, montrée « incertaine » entre
+    //     les deux bornes (note boundedOpeningNote()), sûre à partir de la borne haute.
+
+    public const NOTE_OPENING_RANGE = 'Date d\'ouverture inconnue (entre :from et :to)';
+
+    public const NOTE_OPENING_NOT_BEFORE = 'Date d\'ouverture inconnue (pas avant :year)';
+
+    /**
+     * Bornes d'une ouverture encadrée : `after` (ouverte après cette année) et `before` (au plus tard à cette date,
+     * AAAA-MM-JJ), d'après les ouvertures « après » et « avant » d'une source ; null quand une ouverture datée (jour,
+     * mois, année) existe ou qu'aucune borne n'est donnée. Une correction sourcée prime : ses ouvertures seules comptent.
+     *
+     * @param  array<int, array<string, mixed>>  $events  type, date, precision, source, inferred
+     * @return array{after: ?int, before: ?string}|null
+     */
+    public static function openingBounds(array $events): ?array
+    {
+        $openings = array_values(array_filter($events, fn (array $e): bool => ($e['type'] ?? null) === 'opening' && ! ($e['inferred'] ?? false)));
+        $corrected = array_values(array_filter($openings, fn (array $e): bool => ($e['source'] ?? null) === self::CORRECTION));
+        $openings = $corrected !== [] ? $corrected : $openings;
+        $after = null;
+        $before = null;
+        foreach ($openings as $e) {
+            $date = substr((string) $e['date'], 0, 10);
+            $precision = $e['precision'] ?? 'day';
+            if ($precision === self::AFTER) {
+                $after = max($after ?? PHP_INT_MIN, (int) substr($date, 0, 4));
+            } elseif ($precision === self::BEFORE) {
+                $before = $before === null ? $date : min($before, $date);
+            } else {
+                return null; // ouverture datée : rien à encadrer
+            }
+        }
+
+        return $after === null && $before === null ? null : ['after' => $after, 'before' => $before];
+    }
+
+    /**
+     * Note d'une ère historique où la gare est montrée avant la borne haute de son ouverture encadrée (l'ère est alors
+     * « incertaine »), ou null : ouverture datée, ère courante, gare absente ou ère au-delà de la borne haute (état au
+     * 31/12 de l'année de l'ère).
+     *
+     * @param  array{after: ?int, before: ?string}|null  $bounds  openingBounds()
+     */
+    public static function boundedOpeningNote(?array $bounds, int $year, ?string $status, bool $isCurrent): ?string
+    {
+        if ($bounds === null || $bounds['after'] === null || $status === null || $isCurrent
+            || ($bounds['before'] !== null && $bounds['before'] <= sprintf('%04d-12-31', $year))) {
+            return null;
+        }
+
+        return $bounds['before'] === null
+            ? str_replace(':year', (string) ($bounds['after'] + 1), self::NOTE_OPENING_NOT_BEFORE)
+            : str_replace([':from', ':to'], [(string) ($bounds['after'] + 1), substr($bounds['before'], 0, 4)], self::NOTE_OPENING_RANGE);
+    }
+
+    /**
+     * Première année où la gare peut être desservie, en SQL ($s : alias de stations) : l'année de l'ouverture, ou la
+     * borne basse d'une ouverture encadrée (opened_after + 1 ; nulle sans borne basse, rien ne borne alors la desserte).
+     * Une borne haute n'est jamais une année d'ouverture (BuildStationEras::reconcileServiceYears, DataInvariants).
+     */
+    public static function openedYearFloorSql(string $s = 's'): string
+    {
+        return "(CASE WHEN {$s}.opened_precision = '".self::RANGE."' THEN NULLIF({$s}.provenance->>'opened_after', '')::int + 1"
+            ." ELSE EXTRACT(YEAR FROM {$s}.opened_at)::int END)";
+    }
+
+    // ── Règles G3 et G6 de l'audit des gares (désactivées par défaut) ────────
+    //
+    // Décisions recommandées par l'audit des gares (QUESTIONS.md, matinée du
+    // 21/11/2026 ; rapport aprem-2111/audit-gares-suite.md, « Décisions à
+    // prendre » n° 5). vff:build-station-eras ne les applique qu'avec
+    // --rules=g3,g6 ou la clé stations.era_rules (config/stations.php).
+
+    /** Règle G3 : ouverture déduite bornée par la carte. */
+    public const RULE_OPENING_BY_MAP = 'g3';
+
+    /** Règle G6 : fermeture tirée de la fin des voyageurs de la ligne, rattachée à la section par PK. */
+    public const RULE_CLOSURE_BY_LINE = 'g6';
+
+    /** Règle G7 : une gare absente des fréquentations SNCF 2015-2024 n'avait plus de voyageurs en 2015. */
+    public const RULE_NO_ATTENDANCE = 'g7';
+
+    public const ERA_RULES = [self::RULE_OPENING_BY_MAP, self::RULE_CLOSURE_BY_LINE, self::RULE_NO_ATTENDANCE];
+
+    /** Première année de la série de fréquentation SNCF (jeu frequentation-gares-archive, 2015 à 2024). */
+    public const ATTENDANCE_FIRST_YEAR = 2015;
+
+    public const NOTE_NO_ATTENDANCE = 'Absente des fréquentations SNCF depuis 2015 : plus de voyageurs avant cette date';
+
+    /**
+     * G3 : nombre d'ères au plus entre l'ouverture déduite et la première ère desservie. Au-delà, c'est la carte
+     * qui a un trou (Cubzac-les-Ponts : ligne de 1874, gare montrée en 2020 seulement) et non la date : la règle
+     * ne s'applique pas. Les retards relevés par l'audit sur des dates sourcées vont d'une à trois ères.
+     */
+    public const OPENING_BY_MAP_MAX_ERAS = 3;
+
+    /**
+     * G3. Ouverture DÉDUITE des lignes (provenance inferred:…, jamais une date sourcée) antérieure d'au moins
+     * une ère à la première ère où la carte montre la gare desservie : la ligne n'est pas tracée en service
+     * près de la gare aux ères intermédiaires. La carte se trompe parfois (trou de tracé), la date de la
+     * ligne aussi (date de la première section d'une ligne ouverte par sections). L'intervalle retenu
+     * contient la vraie date dans les deux cas : « entre l'année de la ligne et la première ère desservie »
+     * (Messei : 1866 à 1880). Même convention que les fermetures en intervalle (resolveClosure) : la date est
+     * la borne haute (31/12 de l'ère, ou aujourd'hui pour l'ère courante), `after` l'année qui précède la
+     * borne basse. La carte n'est pas crue quand elle a un trou de plus de OPENING_BY_MAP_MAX_ERAS ères, ni
+     * quand la gare a une fin de service (voyageurs, totale, démolition) datée au plus tard l'année de la
+     * première ère desservie : la gare était alors déjà ouverte (Breuilpont : ligne de 1872, voyageurs fermés
+     * en 1969, gare montrée fret seul en 2000 seulement).
+     *
+     * @param  string  $openedAt  ouverture déduite (AAAA-MM-JJ)
+     * @param  array<int, ?string>  $eras  année de l'ère → statut de la gare (absente : null ou clé manquante)
+     * @param  list<int>  $eraYears  années de toutes les ères historiques (hors ère courante)
+     * @param  ?string  $firstEnd  première fin de service connue de la gare (AAAA-MM-JJ, source ou déduite)
+     * @return array{date: string, precision: string, after: int, first_open: int}|null null : la carte ne contredit pas la date
+     */
+    public static function openingBoundedByMap(string $openedAt, array $eras, array $eraYears, int $currentYear, string $today,
+        ?string $firstEnd = null): ?array
+    {
+        $open = array_keys(array_filter($eras, fn (?string $s): bool => in_array($s, self::OPEN_STATUSES, true)));
+        if ($open === []) {
+            return null;
+        }
+        $first = min($open);
+        $year = (int) substr($openedAt, 0, 4);
+        // Une ère (état au 31/12 de son année) postérieure à l'ouverture où la gare n'est pas desservie.
+        $gap = array_filter($eraYears, fn (int $y): bool => $y >= $year && $y < $first && $y !== $currentYear);
+        if ($gap === [] || count($gap) > self::OPENING_BY_MAP_MAX_ERAS
+            || ($firstEnd !== null && (int) substr($firstEnd, 0, 4) <= $first)) {
+            return null;
+        }
+
+        return ['date' => $first >= $currentYear ? $today : sprintf('%04d-12-31', $first), 'precision' => self::RANGE,
+            'after' => $year - 1, 'first_open' => $first];
+    }
+
+    /**
+     * G6. Fermeture d'une gare fermée sans date (intervalle des ères jusqu'à aujourd'hui) tirée de la fin des
+     * voyageurs de ses lignes, seulement quand CHAQUE ligne rattachée (hors terminus nommé ou relu) a une fin
+     * des voyageurs dont la section est donnée par PK et couvre la gare, sans réouverture de la ligne après.
+     * Un événement « toute la ligne » ou rattaché par la seule géométrie ne date rien (Brison-Saint-Innocent
+     * recevait 1871, date d'un événement mal rattaché à toute la 900000, ouverte). Une ligne qui ferme ensuite au
+     * fret ou à tout trafic à la gare (événement daté après la fin des voyageurs, quel que soit son rattachement)
+     * ne date rien non plus : le fret a continué, la fin des voyageurs n'est pas la fermeture de la gare (Talmay,
+     * voyageurs 1938, fret jusqu'en 1971 ; Chemin-Peseux, 1969 et 1993). La date retenue est la plus
+     * tardive des lignes ; elle doit tomber après la dernière ère où la gare est montrée desservie de façon sûre
+     * (une ère est l'état au 31/12 de son année : Pont-de-Roide, fin de 1938 mais sûre en 2020, est écartée), au
+     * plus tard à la borne haute des ères ($upperDate) et aujourd'hui, et après toute réouverture de la gare.
+     *
+     * @param  array<int, array{status: string, uncertain?: bool}|null>  $eras  année → état de la gare
+     * @param  list<array{date: ?string, precision: ?string, freight_after?: bool}>  $lineEnds  une entrée par ligne exigée : sa fin des voyageurs
+     *                                                                                          par PK (null : aucune), suivie ou non d'une fermeture au fret ou à tout trafic
+     * @param  ?string  $reopenedAt  dernière réouverture connue de la gare (AAAA-MM-JJ)
+     * @return array{date: string, precision: string}|null
+     */
+    public static function closureFromLinePassengerEnds(array $eras, int $currentYear, string $upperDate, string $today,
+        array $lineEnds, ?string $reopenedAt = null): ?array
+    {
+        if ($lineEnds === []) {
+            return null;
+        }
+        $best = null;
+        foreach ($lineEnds as $end) {
+            if (($end['date'] ?? null) === null || ($end['freight_after'] ?? false)) {
+                return null;
+            }
+            $date = substr((string) $end['date'], 0, 10);
+            if ($best === null || $date > $best['date']) {
+                $best = ['date' => $date, 'precision' => in_array($end['precision'] ?? null, ['day', 'month', 'year'], true) ? (string) $end['precision'] : 'day'];
+            }
+        }
+        $lastSure = null;
+        foreach ($eras as $year => $s) {
+            if ($year !== $currentYear && is_array($s) && in_array($s['status'], self::OPEN_STATUSES, true) && ! ($s['uncertain'] ?? false)) {
+                $lastSure = max($lastSure ?? $year, $year);
+            }
+        }
+        $year = (int) substr($best['date'], 0, 4);
+        if (($lastSure !== null && $year <= $lastSure) || $best['date'] > $upperDate || $best['date'] > $today
+            || ($reopenedAt !== null && $reopenedAt >= $best['date'])) {
+            return null;
+        }
+
+        return $best;
+    }
+
+    /**
+     * G7. Statut d'une ère historique (état au 31/12) d'une gare ouverte aux voyageurs « sans preuve » (fermeture
+     * non datée, ère incertaine) quand la gare est ABSENTE de la série nationale de fréquentation SNCF
+     * (2015-2024 : toutes les gares desservies par des voyageurs au moins un jour de la période, fermées
+     * en cours de route comprises, avec leurs voyageurs en chute puis à zéro : Chabanais 6 885 en 2015, 16 en 2020).
+     * Aucun voyageur depuis 2015 : à toute ère postérieure à 2014 la gare est fermée aux voyageurs, fermée
+     * (ou réduite au fret) comme aujourd'hui. Charente : 12 gares de Paris - Bordeaux et d'Angoulême - Saintes,
+     * « actives » en 2020 faute de date de fermeture, fermées depuis le siècle dernier selon les articles.
+     * La gare doit avoir un code UIC (le rattachement de la série se fait par UIC) ; $unattended le dit.
+     *
+     * @param  ?string  $status  statut calculé pour l'ère
+     * @param  ?string  $today  état actuel : CLOSED, FREIGHT, ou autre (null : la règle ne dit rien)
+     * @param  bool  $unattended  gare à code UIC sans aucune ligne dans la série de fréquentation (série non vide)
+     * @return ?string statut à la place, ou null (règle sans effet)
+     */
+    public static function closedByAttendance(int $eraYear, bool $isCurrent, ?string $status, ?string $today, bool $unattended): ?string
+    {
+        if (! $unattended || $isCurrent || $eraYear < self::ATTENDANCE_FIRST_YEAR || $status !== self::ACTIVE) {
+            return null;
+        }
+
+        return in_array($today, [self::CLOSED, self::FREIGHT], true) ? $today : null;
     }
 }

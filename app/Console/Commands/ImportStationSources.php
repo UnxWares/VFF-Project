@@ -2,8 +2,10 @@
 
 namespace App\Console\Commands;
 
+use App\Services\ManualStations;
 use App\Services\RouteDiagramStations;
 use App\Services\SectionResolver;
+use App\Services\StationCorrections;
 use App\Services\WikimediaClient;
 use App\Services\WikipediaLineParser;
 use App\Support\StationNames;
@@ -27,6 +29,8 @@ use Illuminate\Support\Sleep;
  *   - wikidata : gares françaises (classes « gare ferroviaire » et
  *                sous-classes) via CirrusSearch + wbgetentities (P625, P1619,
  *                P3999, P576, P571, P722, P5817, P81) ;
+ *   - manual   : gares saisies à la main (database/data/gares_manuelles.php), absentes des
+ *                autres sources, avec position, dates et source citée ;
  *   - pk       : gares PAR LIGNE des listes historiques (`source_stations` :
  *                lignes-oubliees ; schémas de ligne Wikipédia : articles de
  *                ligne et de réseau), posées sur le tracé de leur ligne par
@@ -46,8 +50,9 @@ use Illuminate\Support\Sleep;
 class ImportStationSources extends Command
 {
     protected $signature = 'vff:import-station-sources
-        {--source=* : communes | sncf | osm | ohm | wikidata | pk (défaut : toutes, dans cet ordre)}
+        {--source=* : communes | sncf | osm | ohm | wikidata | manual | pk (défaut : toutes, dans cet ordre)}
         {--from-cache : Rejoue les réponses déjà téléchargées, sans requête réseau}
+        {--cache-only : (wikidata) Télécharge les réponses dans le cache disque, sans rien écrire dans la base}
         {--region=* : (osm) Limite aux régions ISO 3166-2 données, ex. FR-BRE}
         {--pause=20 : Pause (s) entre deux requêtes Overpass}
         {--line=* : (pk) Limite aux lignes données (id ou code), sans supprimer les autres}
@@ -86,7 +91,18 @@ class ImportStationSources extends Command
     /** Lignes de métro / tram : un élément qui n'est QUE ça est écarté. */
     private const WD_EXCLUDED_ONLY = ['Q928830', 'Q63979268', 'Q2175765', 'Q55493'];
 
+    /**
+     * Éléments Wikidata rattachés à une gare par une correction « link » (database/data/gares_corrections.php) :
+     * lus même si leur classe est exclue (gare de marchandises) pour que leurs déclarations (UIC, dates de mise
+     * en service, coordonnées comme source secondaire) entrent dans station_sources.
+     *
+     * @var list<string>|null
+     */
+    private ?array $linkedWikidata = null;
+
     private bool $fromCache = false;
+
+    private bool $wikidataComplete = true;
 
     public function handle(): int
     {
@@ -94,7 +110,18 @@ class ImportStationSources extends Command
         $this->fromCache = (bool) $this->option('from-cache');
         @mkdir($this->cacheDir(), 0775, true);
 
-        $sources = (array) $this->option('source') ?: ['communes', 'sncf', 'osm', 'ohm', 'wikidata', 'pk'];
+        if ($this->option('cache-only')) {
+            if ($this->option('source') !== ['wikidata'] || $this->fromCache) {
+                $this->error('--cache-only : seulement avec --source=wikidata, sans --from-cache');
+
+                return self::FAILURE;
+            }
+            $this->info('── wikidata (cache seul, base non touchée)');
+
+            return $this->fillWikidataCache();
+        }
+
+        $sources = (array) $this->option('source') ?: ['communes', 'sncf', 'osm', 'ohm', 'wikidata', 'manual', 'pk'];
         // --dry-run, --line et --validate ne valent que pour la source pk : jamais d'écriture des autres sources.
         if ($this->option('dry-run') || $this->option('line') || $this->option('validate')) {
             if ($this->option('source') && $sources !== ['pk']) {
@@ -282,6 +309,24 @@ class ImportStationSources extends Command
         $this->upsertSource('osm', array_values($records), $complete);
     }
 
+    // ── Gares saisies à la main ─────────────────────────────────────────────
+
+    /**
+     * Gares de database/data/gares_manuelles.php (App\Services\ManualStations) : absentes des autres sources,
+     * situées et datées par une source citée. Lecture locale, sans réseau ; une entrée mal formée est signalée
+     * et ignorée ; les gares retirées du fichier disparaissent de la source. Tant qu'une entrée est mal formée,
+     * rien ne disparaît : l'objet déjà importé d'une entrée devenue fautive reste (sinon vff:consolidate-stations
+     * supprimerait la gare comme orpheline, avec ses événements).
+     */
+    private function importManual(): void
+    {
+        ['records' => $records, 'errors' => $errors] = (new ManualStations)->records();
+        foreach ($errors as $ref => $list) {
+            $this->warn("  gare manuelle « {$ref} » ignorée : ".implode(', ', $list));
+        }
+        $this->upsertSource(ManualStations::SOURCE, $records, $errors === []);
+    }
+
     // ── OpenHistoricalMap ───────────────────────────────────────────────────
 
     private function importOhm(): void
@@ -461,21 +506,112 @@ class ImportStationSources extends Command
 
     // ── Wikidata ────────────────────────────────────────────────────────────
 
+    /**
+     * Q-id des éléments rattachés par l'action « link » des corrections de gares.
+     *
+     * @return list<string>
+     */
+    private function linkedWikidata(): array
+    {
+        return $this->linkedWikidata ??= array_values(array_unique(array_map(
+            fn (array $l): string => $l['ref'],
+            array_filter((new StationCorrections)->links(), fn (array $l): bool => $l['source'] === 'wikidata'),
+        )));
+    }
+
+    /**
+     * Fixe les éléments rattachés (tests, sans lire le fichier des corrections).
+     *
+     * @param  list<string>  $qids
+     */
+    public function withLinkedWikidata(array $qids): static
+    {
+        $this->linkedWikidata = array_values(array_unique($qids));
+
+        return $this;
+    }
+
+    /**
+     * Liste des éléments à lire : ceux de la recherche, puis ceux déjà importés mais que la recherche ne renvoie
+     * pas, puis ceux que les corrections rattachent à une gare (classes exclues de la recherche), sans doublon.
+     *
+     * @param  list<string>  $listed
+     * @param  list<string>  $known
+     * @param  list<string>  $linked
+     * @return list<string>
+     */
+    public static function wikidataIds(array $listed, array $known, array $linked): array
+    {
+        $extra = array_values(array_diff($known, $listed));
+        sort($extra);
+        $ids = [...$listed, ...$extra];
+        $more = array_values(array_diff($linked, $ids));
+        sort($more);
+
+        return [...$ids, ...$more];
+    }
+
     private function importWikidata(): void
     {
+        $records = [];
+        foreach ($this->wikidataResponses() as $raw) {
+            foreach (json_decode($raw ?? '{}', true)['entities'] ?? [] as $qid => $ent) {
+                if ($rec = $this->parseWikidata($qid, $ent)) {
+                    $records[] = $rec;
+                }
+            }
+        }
+        // Liste ou lot d'entités en échec : rien n'est supprimé (avant : gares « disparues »).
+        $this->upsertSource('wikidata', $records, $this->wikidataComplete);
+    }
+
+    /**
+     * Remplit le cache Wikidata (storage/app/sources/stations/wikidata) sans écrire dans la base : c'est ce
+     * cache que lit vff:import-station-closures (--source=wikidata, --from-cache). Requêtes groupées, pause entre
+     * elles, User-Agent du robot VFF.
+     */
+    private function fillWikidataCache(): int
+    {
+        $batches = 0;
+        foreach ($this->wikidataResponses() as $_) {
+            $batches++;
+        }
+        $files = count(glob($this->cacheDir().'/wikidata/entities-*.json') ?: []);
+        $this->info(sprintf('  cache Wikidata : %d lots d\'entités, %d fichiers%s', $batches, $files, $this->wikidataComplete ? '' : ' (INCOMPLET : relancer)'));
+
+        return $this->wikidataComplete ? self::SUCCESS : self::FAILURE;
+    }
+
+    /**
+     * Liste des éléments par classe puis déclarations par lots de 50, via le cache disque.
+     *
+     * @return \Generator<int, string|null> réponses brutes des lots d'entités ; $wikidataComplete dit si tout a répondu
+     */
+    private function wikidataResponses(): \Generator
+    {
+        $this->wikidataComplete = true;
+        $dir = $this->cacheDir().'/wikidata';
+        @mkdir($dir, 0775, true);
+        // Cache régénérable : hors sauvegarde (convention .nobackup du poste de développement).
+        if (! is_file($dir.'/.nobackup')) {
+            @touch($dir.'/.nobackup');
+        }
         // 1. Liste des éléments par classe (CirrusSearch, paginé par 500).
         $ids = [];
-        $complete = true;
         foreach (self::WD_CLASSES as $cls) {
             $offset = 0;
             do {
-                $raw = $this->cachedHttp("wikidata/search-{$cls}-{$offset}.json", fn () => Http::withHeaders(['User-Agent' => self::USER_AGENT])
-                    ->timeout(60)->retry(3, 5000)->get('https://www.wikidata.org/w/api.php', [
-                        'action' => 'query', 'list' => 'search', 'format' => 'json', 'srprop' => '',
-                        'srsearch' => "haswbstatement:P31={$cls} haswbstatement:P17=Q142",
-                        'srlimit' => 500, 'sroffset' => $offset,
-                    ]));
-                $complete = $complete && $raw !== null;
+                $raw = $this->cachedHttp("wikidata/search-{$cls}-{$offset}.json", function () use ($cls, $offset) {
+                    Sleep::usleep(500_000);
+
+                    return Http::withHeaders(['User-Agent' => self::USER_AGENT])
+                        ->timeout(60)->retry(3, 5000)->get('https://www.wikidata.org/w/api.php', [
+                            'action' => 'query', 'list' => 'search', 'format' => 'json', 'srprop' => '',
+                            'srsearch' => "haswbstatement:P31={$cls} haswbstatement:P17=Q142",
+                            'srlimit' => 500, 'sroffset' => $offset,
+                        ]);
+                });
+                $this->wikidataComplete = $this->wikidataComplete && $raw !== null;
                 $d = $raw ? json_decode($raw, true) : [];
                 foreach ($d['query']['search'] ?? [] as $hit) {
                     $ids[$hit['title']] = true;
@@ -485,14 +621,26 @@ class ImportStationSources extends Command
         }
         $ids = array_keys($ids);
         $this->line('  '.count($ids).' éléments Wikidata');
+        // L'index de recherche en oublie (mesure du 22/11/2026 : 41 des 5 114 gares déjà importées, dont Bordeaux-Bastide,
+        // Q1494165, de classe Q55488). Sans eux, le cache perdrait leurs fermetures et un import complet les supprimerait
+        // comme « disparus de la source » : on redemande les éléments déjà connus mais non renvoyés.
+        $known = DB::table('station_sources')->where('source', 'wikidata')->pluck('source_ref')->all();
+        $all = self::wikidataIds($ids, $known, $this->linkedWikidata());
+        $extra = array_values(array_intersect(array_diff($all, $ids), $known));
+        if ($extra !== []) {
+            $this->line('  + '.count($extra).' éléments déjà importés, absents de la recherche');
+        }
+        $linkedMore = array_values(array_diff($all, $ids, $extra));
+        if ($linkedMore !== []) {
+            $this->line('  + '.count($linkedMore).' éléments rattachés par une correction (classe exclue ou hors recherche)');
+        }
+        $ids = $all;
 
         // 2. Déclarations complètes par lots de 50 (qualificatifs + précisions).
-        $records = [];
-        $stateLabels = [];
-        foreach (array_chunk($ids, 50) as $i => $batch) {
+        foreach (array_chunk($ids, 50) as $batch) {
             $key = md5(implode('|', $batch));
             $raw = $this->cachedHttp("wikidata/entities-{$key}.json", function () use ($batch) {
-                Sleep::usleep(300000);
+                Sleep::usleep(500_000);
 
                 return Http::withHeaders(['User-Agent' => self::USER_AGENT])->timeout(90)->retry(3, 5000)
                     ->get('https://www.wikidata.org/w/api.php', [
@@ -500,15 +648,10 @@ class ImportStationSources extends Command
                         'props' => 'labels|aliases|claims|sitelinks', 'languages' => 'fr|en', 'sitefilter' => 'frwiki',
                     ]);
             });
-            $complete = $complete && $raw !== null;
-            foreach (json_decode($raw ?? '{}', true)['entities'] ?? [] as $qid => $ent) {
-                if ($rec = $this->parseWikidata($qid, $ent)) {
-                    $records[] = $rec;
-                }
-            }
+            $this->wikidataComplete = $this->wikidataComplete && $raw !== null;
+
+            yield $raw;
         }
-        // Liste ou lot d'entités en échec : rien n'est supprimé (avant : gares « disparues »).
-        $this->upsertSource('wikidata', $records, $complete);
     }
 
     /**
@@ -523,7 +666,10 @@ class ImportStationSources extends Command
             return null;
         }
         $p31 = array_map(fn ($v) => $v['value']['id'] ?? null, $this->wdValues($claims, 'P31'));
-        if (! array_intersect($p31, self::WD_CLASSES) || (array_intersect($p31, self::WD_EXCLUDED_ONLY) && ! array_intersect($p31, ['Q55488', 'Q55678', 'Q1793804']))) {
+        // Un élément rattaché à une gare par une correction « link » est lu quelle que soit sa classe (gare de
+        // marchandises) : la gare existe, c'est son élément Wikidata qui n'est pas de classe « gare de voyageurs ».
+        $linked = in_array($qid, $this->linkedWikidata(), true);
+        if (! $linked && (! array_intersect($p31, self::WD_CLASSES) || (array_intersect($p31, self::WD_EXCLUDED_ONLY) && ! array_intersect($p31, ['Q55488', 'Q55678', 'Q1793804'])))) {
             return null;
         }
         $name = $ent['labels']['fr']['value'] ?? $ent['labels']['en']['value'] ?? null;

@@ -177,6 +177,29 @@ class JunctionCurveTest extends TestCase
         $this->assertNull(JunctionCurve::plan($a, $this->main(), 150.0, 60.0));
     }
 
+    public function test_bout_lateral_parallele_raccorde_devant_lui_sans_rien_retirer(): void
+    {
+        // Branche parallèle à 20 m de la voie, venue de -x, arrêtée en (0, 20) : rien à lisser pour plan() (ni coude ni
+        // arrivée), courbe latérale tangente au bout même (sD = 0), posée sur la voie devant lui.
+        $a = $this->walk([0.0, 20.0], [[180.0, 300.0]]);
+        $this->assertNull(JunctionCurve::plan($a, $this->main(), 150.0, 60.0));
+        $plan = JunctionCurve::lateral($a, $this->main(), 150.0, 60.0);
+        $this->assertNotNull($plan);
+        $this->assertSame(0.0, $plan['sD']);
+        $this->assertSmooth($a, $plan, 150.0);
+        $this->assertGreaterThan(0.0, $plan['points'][count($plan['points']) - 1][0], 'arrivée devant le bout');
+        // Une autre jonction à 30 m en amont : le départ reste avant elle.
+        $this->assertLessThanOrEqual(28.0, JunctionCurve::lateral($a, $this->main(), 150.0, 60.0, 30.0)['sD']);
+    }
+
+    public function test_bout_lateral_trop_loin_ou_divergent_laisse(): void
+    {
+        // À 40 m : courbe de plus de LEN_MAX même à 15°.
+        $this->assertNull(JunctionCurve::lateral($this->walk([0.0, 40.0], [[180.0, 300.0]]), $this->main(), 150.0, 60.0));
+        // Branche qui longe la voie à 3 m puis s'en écarte à 20° sur ses 50 derniers m (terminus qui s'en détache) : laissée.
+        $this->assertNull(JunctionCurve::lateral($this->walk([0.0, 20.0], [[200.0, 50.0], [180.0, 250.0]]), $this->main(), 150.0, 60.0));
+    }
+
     public function test_aides_geometriques(): void
     {
         $this->assertEqualsWithDelta(90.0, JunctionCurve::turn([0, 0], [10, 0], [10, 10]), 1e-9);

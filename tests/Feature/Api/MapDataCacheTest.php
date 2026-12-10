@@ -2,7 +2,11 @@
 
 namespace Tests\Feature\Api;
 
+use App\Enums\TileFields;
+use App\Models\Era;
 use App\Models\LineSegment;
+use App\Services\EraComparison;
+use App\Services\GeoExporter;
 use App\Services\MapDataCache;
 use Clickbar\Magellan\Data\Geometries\LineString;
 use Clickbar\Magellan\Data\Geometries\Point;
@@ -76,13 +80,113 @@ class MapDataCacheTest extends TestCase
         $before = $this->get(self::TILE)->assertOk();
         $etag = (string) $before->headers->get('ETag');
 
-        // Un tracé change (recalcul) une fois passée la durée de la version : la tuile est recalculée.
+        // Un tracé change (recalcul) une fois passée la durée de la version : la tuile est recalculée. La première
+        // requête après cette durée sert encore l'ancienne version et relit les versions après sa réponse
+        // (Cache::flexible) : aucune requête n'attend leur calcul.
         $this->travel(MapDataCache::VERSION_TTL + 1)->seconds();
         LineSegment::where('era_id', $this->currentEra->id)->firstOrFail()->update(['status' => 'abandoned']);
+        $this->assertSame($etag, $this->get(self::TILE)->assertOk()->headers->get('ETag'));
 
         $after = $this->get(self::TILE)->assertOk();
         $this->assertNotSame($etag, $after->headers->get('ETag'));
         $this->assertNotSame($before->getContent(), $after->getContent());
+    }
+
+    /** ETag de la tuile témoin de l'ère `$year`. */
+    private function etagOf(int $year): string
+    {
+        return (string) $this->get("/api/v1/eras/{$year}/tiles/8/129/88.mvt?fields=map")->assertOk()->headers->get('ETag');
+    }
+
+    public function test_recalculating_the_current_era_keeps_the_cache_of_past_eras(): void
+    {
+        $past = $this->etagOf(1960);
+        $current = $this->etagOf(2030);
+
+        // Recalcul quotidien de l'ère courante : seuls ses tracés et ses recouvrements changent.
+        $this->travel(MapDataCache::VERSION_TTL + 1)->seconds();
+        LineSegment::where('era_id', $this->currentEra->id)->firstOrFail()->update(['status' => 'abandoned']);
+        app(MapDataCache::class)->refreshEraVersions();
+
+        $this->assertNotSame($current, $this->etagOf(2030));
+        $this->assertSame(0, $this->tileQueries(function () use ($past): void {
+            $this->assertSame($past, $this->etagOf(1960));
+        }), 'ère passée : tuile lue dans le cache');
+    }
+
+    public function test_line_and_station_edits_that_tiles_do_not_read_keep_the_tile_versions(): void
+    {
+        $cache = app(MapDataCache::class);
+        $tiles = [$cache->eraVersion(1960), $cache->eraVersion(2030)];
+        $stations = $cache->stationsVersion(2030);
+
+        $this->travel(MapDataCache::VERSION_TTL + 1)->seconds();
+        $this->line->update(['description' => 'Texte de la fiche revu.']);
+        $this->origin->update(['name' => 'Paris-Saint-Lazare (gare)']);
+        $cache->refreshEraVersions();
+
+        $this->assertSame($tiles, [$cache->eraVersion(1960), $cache->eraVersion(2030)]);
+        $this->assertNotSame($stations, $cache->stationsVersion(2030), 'gare renommée : fichier des gares périmé');
+
+        // Le nom d'une ligne est lu par les tuiles de toutes les ères.
+        $this->line->update(['name' => 'Ligne de Paris-Saint-Lazare à Versailles-Rive-Droite (renommée)']);
+        $cache->refreshEraVersions();
+        $this->assertNotSame($tiles[0], $cache->eraVersion(1960));
+        $this->assertNotSame($tiles[1], $cache->eraVersion(2030));
+    }
+
+    public function test_a_deleted_segment_changes_the_version_of_its_era_only(): void
+    {
+        $cache = app(MapDataCache::class);
+        [$past, $current] = [$cache->eraVersion(1960), $cache->eraVersion(2030)];
+
+        DB::table('line_segments')->where('id', LineSegment::where('era_id', $this->currentEra->id)->value('id'))->delete();
+        $cache->refreshEraVersions();
+
+        $this->assertSame($past, $cache->eraVersion(1960));
+        $this->assertNotSame($current, $cache->eraVersion(2030));
+    }
+
+    public function test_a_cached_tile_is_served_without_any_database_query(): void
+    {
+        $this->get(self::TILE)->assertOk();
+
+        $queries = [];
+        DB::listen(function (QueryExecuted $query) use (&$queries): void {
+            $queries[] = $query->sql;
+        });
+        $this->get(self::TILE)->assertOk();
+        $this->assertSame([], $queries);
+    }
+
+    public function test_a_new_era_is_found_before_the_versions_are_read_again(): void
+    {
+        app(MapDataCache::class)->eraVersions();
+        Era::factory()->create(['year' => 1930, 'label' => 'Années 1930']);
+
+        $this->get('/api/v1/eras/1930/tiles/8/129/88.mvt')->assertOk();
+        $this->assertNotNull(app(MapDataCache::class)->eraVersion(1930));
+    }
+
+    public function test_every_line_column_read_by_the_tiles_enters_the_era_version(): void
+    {
+        $sql = [];
+        DB::listen(function (QueryExecuted $query) use (&$sql): void {
+            if (str_contains($query->sql, 'ST_AsMVT(')) {
+                $sql[] = $query->sql;
+            }
+        });
+        $exporter = app(GeoExporter::class);
+        foreach (TileFields::cases() as $fields) {
+            $exporter->linesAsMvt(2030, 8, 129, 88, $fields);
+        }
+        app(EraComparison::class)->tile($this->pastEra->id, $this->currentEra->id, 8, 129, 88);
+
+        // Colonnes de `lines` (alias `l`) lues par les tuiles des tracés et de comparaison.
+        preg_match_all('/\bl\.([a-z_]+)/', implode("\n", $sql), $matches);
+        $read = array_values(array_unique($matches[1]));
+        $this->assertNotEmpty($read);
+        $this->assertSame([], array_values(array_diff($read, MapDataCache::LINE_COLUMNS)), 'colonnes lues mais absentes de la version');
     }
 
     public function test_a_conditional_request_gets_304_without_computing_the_tile(): void
@@ -114,6 +218,47 @@ class MapDataCacheTest extends TestCase
         $this->get(self::TILE.'?v=1700000000-42')->assertOk()->assertHeader('Cache-Control', 'max-age=86400, public');
         $this->get(self::TILE)->assertOk()->assertHeader('Cache-Control', 'max-age=60, public');
         $this->get(self::STATIONS.'?v=1700000000-42')->assertOk()->assertHeader('Cache-Control', 'max-age=86400, public');
+    }
+
+    public function test_the_address_of_the_current_version_is_immutable(): void
+    {
+        $cache = app(MapDataCache::class);
+        $immutable = 'immutable, max-age=31536000, public';
+
+        $this->get(self::TILE.'?fields=map&v='.$cache->eraVersion(2030))->assertOk()->assertHeader('Cache-Control', $immutable);
+        $this->get(self::STATIONS.'?v='.$cache->stationsVersion(2030))->assertOk()->assertHeader('Cache-Control', $immutable);
+        $this->get('/api/v1/eras/1960/compare/2030/tiles/8/129/88.mvt?v='.$cache->compareVersion(1960, 2030))
+            ->assertOk()->assertHeader('Cache-Control', $immutable);
+        // La version d'une autre ressource n'est pas la sienne : un jour seulement.
+        $this->get(self::STATIONS.'?v='.$cache->eraVersion(2030))->assertOk()->assertHeader('Cache-Control', 'max-age=86400, public');
+    }
+
+    public function test_the_stacked_tile_follows_the_version_of_all_eras(): void
+    {
+        $cache = app(MapDataCache::class);
+        $url = '/api/v1/eras/stacked/tiles/8/129/88.mvt?v=';
+        $first = $this->get($url.$cache->stackVersion(), ['Accept-Encoding' => 'gzip'])->assertOk()
+            ->assertHeader('Cache-Control', 'immutable, max-age=31536000, public')
+            ->assertHeader('Content-Encoding', 'gzip');
+        $etag = (string) $first->headers->get('ETag');
+
+        // Une ère passée recalculée : la version de toutes les ères change, la tuile aussi.
+        $this->travel(MapDataCache::VERSION_TTL + 1)->seconds();
+        LineSegment::where('era_id', $this->pastEra->id)->firstOrFail()->update(['status' => 'dismantled']);
+        $cache->refreshEraVersions();
+        $this->assertNotSame($etag, $this->get($url.$cache->stackVersion())->assertOk()->headers->get('ETag'));
+    }
+
+    public function test_the_map_page_gives_each_era_the_version_of_its_tiles_and_stations(): void
+    {
+        $cache = app(MapDataCache::class);
+
+        $this->get('/maps')->assertOk()->assertInertia(fn ($page) => $page
+            ->where('eras.0.year', 1960)
+            ->where('eras.0.tiles_version', $cache->eraVersion(1960))
+            ->where('eras.0.stations_version', $cache->stationsVersion(1960))
+            ->where('eras.1.tiles_version', $cache->eraVersion(2030))
+            ->where('stackVersion', $cache->stackVersion()));
     }
 
     public function test_an_empty_tile_stays_empty_even_compressed(): void

@@ -1,5 +1,6 @@
 <script>
     import { Link, router } from '@inertiajs/svelte';
+    import { commonsSrc } from '$lib/commonsImage.js';
     import Layout from '$components/Layout.svelte';
     import PageHero from '$components/PageHero.svelte';
     import Pagination from '$components/Directory/Pagination.svelte';
@@ -130,6 +131,16 @@
                         >{t('quiz.links.materials')}</Link
                     >
                 </p>
+                <p class="quiz-link">
+                    <Link href="/materials/timeline" class="vff-link"
+                        >{t('materials_timeline.see_all_in_timeline')}</Link
+                    >
+                </p>
+                <p class="quiz-link">
+                    <Link href="/materials/preserved" class="vff-link"
+                        >{t('materials_preserved.see_all')}</Link
+                    >
+                </p>
             {/if}
         </PageHero>
 
@@ -228,7 +239,7 @@
                                 <div class="thumb">
                                     {#if m.thumb}
                                         <img
-                                            src={m.thumb.url}
+                                            src={commonsSrc(m.thumb.url)}
                                             alt=""
                                             width="240"
                                             height="160"

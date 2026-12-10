@@ -5,6 +5,7 @@
      * licence), puis la liste numérotée des documents et archives. Rien n'est affiché sans contexte.
      */
     import SheetSection from '$components/Sheet/SheetSection.svelte';
+    import { commonsSrc } from '$lib/commonsImage.js';
     import Notice from '$components/ui/Notice.svelte';
     import { i18n } from '$lib/i18n.js';
     import { documentDate, correctionValue, referenceLang } from '$lib/accidentContext.js';
@@ -75,15 +76,20 @@
                                 {c.before == null
                                     ? $i18n.t('accidents.context.correction_new', {
                                           field: $i18n.t(`accidents.context.fields.${c.field}`),
-                                          value: correctionValue(c.field, c.value, lang),
+                                          value: correctionValue(c.field, c.value, lang, $i18n.t),
                                       })
                                     : $i18n.t('accidents.context.correction', {
                                           field: $i18n.t(`accidents.context.fields.${c.field}`),
-                                          before: correctionValue(c.field, c.before, lang),
-                                          value: correctionValue(c.field, c.value, lang),
+                                          before: correctionValue(c.field, c.before, lang, $i18n.t),
+                                          value: correctionValue(c.field, c.value, lang, $i18n.t),
                                       })}
                                 {pick(c.reason)}
                                 {@render calls(c.references)}
+                                {#if c.single_source}
+                                    <span class="vff-badge warning"
+                                        >{$i18n.t('accidents.context.single_source')}</span
+                                    >
+                                {/if}
                             </li>
                         {/each}
                     </ul>
@@ -119,7 +125,7 @@
                         <figure>
                             <a href={img.page_url} target="_blank" rel="noopener noreferrer">
                                 <img
-                                    src={img.thumb_url ?? img.image_url}
+                                    src={commonsSrc(img.thumb_url ?? img.image_url)}
                                     alt={pick(img.caption)}
                                     width={img.width && img.height ? 500 : undefined}
                                     height={img.width && img.height

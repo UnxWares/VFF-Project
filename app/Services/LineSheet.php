@@ -4,13 +4,14 @@ namespace App\Services;
 
 use App\Models\Line;
 use App\Models\LineMaterial;
-use App\Models\LineMaterialPeriod;
 use App\Models\Material;
 use App\Services\Materials\LineMaterialEnd;
+use App\Services\Materials\LineMaterialFacts;
 use App\Services\Signalling\SignallingRanges;
 use App\Support\Advocacy;
 use App\Support\FrenchGrammar;
 use App\Support\Lgv;
+use App\Support\RedistributableDates;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -35,11 +36,41 @@ final class LineSheet
     public const PAGE_OMITTED = ['segments', 'events', 'era_summary', 'portions'];
 
     /**
+     * Champs de chaque gare que la page web ne lit pas (aucun composant Svelte ne les utilise) ; l'API REST et
+     * GraphQL les donnent toujours.
+     */
+    public const PAGE_STATION_OMITTED = ['effective_status', 'link_method'];
+
+    /**
+     * Champs de chaque gare que la page web reçoit au premier affichage : ceux de la carte du tracé, du diagramme
+     * « Où et quand » et des données structurées (position, nom, terminus, état aujourd'hui et à chaque ère). Le
+     * reste, lu par la seule liste des gares plus bas (PK, commune, dates et leur provenance), arrive après coup
+     * (pageStationDetails, prop différée `station_details` de LineController::show) : 145 Ko de gares au premier
+     * affichage de Paris - Marseille, 70 Ko ainsi.
+     */
+    public const PAGE_STATION_FIRST = ['slug', 'name', 'lng', 'lat', 'is_terminal', 'status_today', 'eras'];
+
+    /**
      * Clés que seule la page web reçoit, à la place de `portions` : leur nombre (`portions_count`) et
      * l'empreinte de leur version (`portions_version`, LinePhases::forLine), qui entre dans l'adresse du
      * tracé (LinePortionsController::url).
      */
     public const PAGE_ADDED = ['portions_count', 'portions_version'];
+
+    /**
+     * Clés de la fiche que la page web reçoit après coup (props différées de LineController::show, lues par
+     * pageDeferred()) : ce qui est montré plus bas que le haut de la page (signalisation par PK, sections
+     * nommées, train touristique, matériel, sources). L'API REST et GraphQL les donnent dans la fiche.
+     */
+    public const PAGE_DEFERRED = ['signalling', 'sections', 'heritage', 'materials', 'sources'];
+
+    /**
+     * Clés de la fiche de la page web au premier affichage (build($line, forPage: true)), dans l'ordre : ce que
+     * montrent l'en-tête, le tracé, « Où et quand », « À propos », l'histoire, les décennies, les gares et la
+     * chronologie (dont les événements servent au texte des phases).
+     */
+    public const PAGE_KEYS = ['line', 'stats', 'phases', 'best_phase', 'phases_unexplained', 'decades', 'chronicle',
+        'stations', 'portions_count', 'portions_version'];
 
     /** Gestionnaires d'infrastructure (Wikidata) : jamais « exploitants » des trains, avec leurs années d'existence. */
     public const INFRASTRUCTURE_MANAGERS = [
@@ -70,22 +101,6 @@ final class LineSheet
      */
     public function build(Line $line, bool $forPage = false): array
     {
-        // Médias (envois locaux, Commons…) servis paginés par GET /api/v1/lines/{slug}/media (SheetGallery).
-        $line->load('materials');
-        // Liens de la ligne et leurs périodes sûres, lus une fois : périodes de chaque série (toutes sources
-        // réunies, de la plus ancienne à la plus récente) et relations assurées (LineMaterial::relations), datées
-        // ou non : une relation sans date (« Argentan - Granville ») se montre aussi.
-        $materialLinks = LineMaterial::query()->where('line_id', $line->id)->with('shownPeriods')->get()->groupBy('material_id');
-        $materialPeriods = $materialLinks
-            ->map(fn ($links): array => $links->flatMap(fn (LineMaterial $l) => $l->shownPeriods)
-                ->sortBy(fn (LineMaterialPeriod $p): array => [($p->start_date ?? $p->end_date)?->toDateString() ?? '9999', $p->end_date?->toDateString() ?? '9999'])
-                ->map(fn (LineMaterialPeriod $p): array => $p->toSheet())->values()->all())
-            ->filter()
-            ->all();
-        $materialRelations = $materialLinks
-            ->map(fn ($links): array => array_values($links->flatMap(fn (LineMaterial $l): array => $l->relations($l->shownPeriods))->keyBy('label')->all()))
-            ->all();
-
         // Trafic dominant d'une ère : un trafic connu passe avant « non renseigné », même plus court
         // (Nice - Digne : « Trafic non renseigné » en tête d'une ligne desservie par des trains régionaux).
         $eraRows = DB::select(
@@ -131,13 +146,19 @@ final class LineSheet
         // gare) pour l'en-tête, la liste, la carte et les décennies : aucun repli divergent.
         // Calculées une fois (requête des terminus comprise : environ 130 à 210 ms sur la LGV Sud-Est),
         // puis reprises par la vue « décennie par décennie » (LineStations::byEraOf).
-        $lineStationData = app(LineStations::class)->forLine($line->id);
+        $lineStationData = app(LineStations::class)->forLine($line->id, $line->name);
+        // API et GraphQL : dates servies hors du site (RedistributableDates) ; la page garde toutes ses dates.
+        $rule = $forPage ? null : app(RedistributableDates::class);
+        if ($rule !== null) {
+            $lineStationData['stations'] = self::offSiteStations($rule, $lineStationData['stations']);
+        }
         $stations = $this->lineStations($lineStationData);
 
         // Événements : lecture brute (pas de cast enum → un type ajouté en base
         // par un import ne fait pas planter la fiche).
         $events = DB::table('line_events')
             ->where('line_id', $line->id)
+            ->when($rule !== null, fn ($q) => $q->whereRaw((string) $rule?->lineEventKept('line_events')))
             ->orderBy('event_date')->orderBy('id')
             ->get(['id', 'type', 'event_date', 'date_precision', 'description',
                 'section_from', 'section_to', 'source', 'source_url', 'confidence'])
@@ -155,7 +176,7 @@ final class LineSheet
                 'confidence' => $e->confidence,
             ])->values();
 
-        $stats = app(LineStats::class)->forEra($line, $latestSegmentIds, $latestEraId, $events->count());
+        $stats = app(LineStats::class)->forEra($line, $latestSegmentIds, $latestEraId, $events->count(), offSite: $rule !== null);
         // Compteur de l'en-tête = la liste des gares (toutes, fermées comprises), et parmi
         // elles celles ouvertes aujourd'hui.
         $stats['station_count'] = $stations->count();
@@ -164,6 +185,10 @@ final class LineSheet
         // Phases de la ligne (vraies dates de line_events, état de toute la ligne à chaque
         // phase) et chronique (événements par portion, notes de source, désaccords).
         $phases = LinePhases::forLine($line);
+        if ($rule !== null) {
+            // Date dont l'événement n'a pas de source redistribuable : celle d'un événement servi équivalent, ou non datée.
+            $phases['phases'] = $rule->phases($phases['phases'], $phases['portions']);
+        }
         $decades = $this->decadesWithStations($phases['decades'], LineStations::byEraOf($lineStationData));
 
         // UNE longueur par fiche (chantier « UI unifiée », constats « six longueurs pour la même
@@ -184,7 +209,8 @@ final class LineSheet
         }
         $stats['length_greatest_km'] = null;
         $stats['length_definition'] = $lineLengthM > 0 ? 'trace' : ($stats['length_sncf_km'] !== null ? 'sncf' : 'segments');
-        $chronicle = LineChronicle::forLine($line, $phases['used_events'], $stations->all(), $lineLengthM > 0 ? $lineLengthM : null);
+        $chronicle = LineChronicle::forLine($line, $phases['used_events'], $stations->all(), $lineLengthM > 0 ? $lineLengthM : null,
+            $rule?->lineEventKept('line_events'));
 
         $segmentsGeoJson = [];
         if ($latestEraId && ! $forPage) {
@@ -221,35 +247,6 @@ final class LineSheet
             ];
         }
 
-        // Sans la signalisation en cabine déjà nommée (« TVM 300 » une fois, pas deux).
-        $signallingRanges = $latestEraId
-            ? app(SignallingRanges::class)->forLine($line->id, $latestEraId, withoutBlockSystems: true)
-            : [];
-
-        // Sections nommées (LGV Sud-Est / Rhône-Alpes / Méditerranée…)
-        $sections = DB::table('line_sections')
-            ->where('line_id', $line->id)
-            ->orderBy('pk_start_m')
-            ->get(['name', 'alt_names', 'pk_start_m', 'pk_end_m',
-                'opening_year_from', 'opening_year_to', 'description', 'source_url'])
-            ->map(fn ($s) => [
-                'name' => $s->name,
-                'alt_names' => $s->alt_names ? json_decode($s->alt_names, true) : [],
-                'pk_start_m' => (int) $s->pk_start_m,
-                'pk_end_m' => (int) $s->pk_end_m,
-                'pk_start_label' => sprintf('%d+%03d', intdiv($s->pk_start_m, 1000), $s->pk_start_m % 1000),
-                'pk_end_label' => sprintf('%d+%03d', intdiv($s->pk_end_m, 1000), $s->pk_end_m % 1000),
-                'length_km' => round(($s->pk_end_m - $s->pk_start_m) / 1000, 1),
-                'opening_year_from' => $s->opening_year_from,
-                'opening_year_to' => $s->opening_year_to,
-                'description' => $s->description,
-                // Description tirée de Wikipédia, en français : lang="fr" sur une page EN ou DE.
-                'description_lang' => $s->description !== null && app()->getLocale() !== 'fr' ? 'fr' : null,
-                'source_url' => $s->source_url,
-            ])->values()->all();
-        // Étapes de mise en service de chaque section : les phases datées de ses années d'ouverture.
-        $sections = self::sectionStages($sections, $phases['phases']);
-
         // Charge les métadonnées encyclopédiques + sources
         $encyclopedia = DB::table('lines')
             ->where('id', $line->id)
@@ -259,8 +256,6 @@ final class LineSheet
                 'archeo_url', 'regions', 'departements', 'historical_operators',
                 'encyclopedia_updated_at', 'network',
             ]);
-        $sources = DB::table('line_sources')->where('line_id', $line->id)
-            ->get(['source_type', 'source_url', 'fetched_at', 'fields_provided']);
 
         $currentSummary = $eraSummary->firstWhere('year', (int) ($displayEra->year ?? 0));
 
@@ -269,8 +264,9 @@ final class LineSheet
                 'id' => $line->id,
                 'slug' => $line->slug,
                 'name' => $line->name,
-                // Autres noms, avec leur source (cf. historicalNames) ; `alt_names` = les noms seuls.
-                'alt_names' => array_column($names = $this->historicalNames($line), 'name'),
+                // Autres noms, avec leur source (cf. historicalNames) ; `alt_names` = les noms seuls. Hors du site,
+                // sans les noms tirés d'une source non commerciale (RedistributableDates::lineNames).
+                'alt_names' => array_column($names = $rule === null ? $this->historicalNames($line) : $rule->lineNames($this->historicalNames($line)), 'name'),
                 'names' => $names,
                 'wikidata' => is_array($line->alt_names) ? ($line->alt_names['wikidata'] ?? null) : null,
                 'code' => $line->code,
@@ -314,9 +310,6 @@ final class LineSheet
                 'facts' => LineFacts::build($line, $encyclopedia, $stats, $displayEra ? (int) $displayEra->year : null,
                     (bool) ($displayEra->is_current ?? false)),
             ],
-            // Données de la fiche : sources de la ligne (line_sources, lien réparé) et sources des
-            // tronçons affichés (tracé, vitesses, électrification, signalisation), cf. dataSources().
-            'sources' => $this->dataSources($line, $sources, $latestEraId),
             'stats' => $stats,
             'segments' => $segmentsGeoJson,
             'era_summary' => $eraSummary,
@@ -329,20 +322,151 @@ final class LineSheet
             'phases_unexplained' => $phases['unexplained'],
             'decades' => $decades,
             'chronicle' => $chronicle,
-            'stations' => $stations,
-            'signalling' => $signallingRanges,
+            'stations' => $forPage ? $stations->map(fn (array $s): array => array_intersect_key($s, array_flip(self::PAGE_STATION_FIRST)))->values() : $stations,
+        ];
+
+        if (! $forPage) {
+            // Fiche complète (API) : mêmes clés, dans le même ordre qu'avant le chargement différé de la page.
+            $later = $this->deferredParts($line, $latestEraId, $phases['phases']);
+
+            return [
+                'line' => $sheet['line'],
+                'sources' => $later['sources'],
+                ...array_diff_key($sheet, ['line' => true]),
+                'signalling' => $later['signalling'],
+                'sections' => $later['sections'],
+                'events' => $events,
+                'heritage' => $later['heritage'],
+                'materials' => $later['materials'],
+            ];
+        }
+
+        return [
+            ...array_diff_key($sheet, array_flip(self::PAGE_OMITTED)),
+            'portions_count' => count($phases['portions']),
+            'portions_version' => $phases['version'],
+        ];
+    }
+
+    /**
+     * Ce que la page web reçoit après son premier affichage (PAGE_DEFERRED, props différées de
+     * LineController::show) : les mêmes valeurs que la fiche complète de build(). L'ère affichée est relue
+     * par une seule requête indexée (ère courante si la ligne y a des tronçons, sinon la plus récente), les
+     * phases ne sont relues (cache de LinePhases) que si la ligne a des sections nommées.
+     *
+     * @return array{signalling: list<array<string, mixed>>, sections: list<array<string, mixed>>, heritage: list<array<string, mixed>>, materials: list<array<string, mixed>>, sources: list<array<string, mixed>>}
+     */
+    public function pageDeferred(Line $line): array
+    {
+        $eraId = DB::selectOne(
+            'SELECT e.id FROM eras e
+             WHERE EXISTS (SELECT 1 FROM line_segments ls WHERE ls.line_id = ? AND ls.era_id = e.id)
+             ORDER BY e.is_current DESC, e.year DESC LIMIT 1',
+            [$line->id],
+        )?->id;
+
+        return $this->deferredParts($line, $eraId === null ? null : (int) $eraId, null);
+    }
+
+    /**
+     * Ce que la liste des gares de la page web lit en plus du premier affichage (PAGE_STATION_FIRST) : pour chaque
+     * gare, son `slug` et ses autres champs, sans ceux que la page ne lit pas (PAGE_STATION_OMITTED). Mêmes gares,
+     * dans le même ordre, que la fiche (LineStations::forLine ; les extrémités du tracé sont lues dans le cache).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function pageStationDetails(Line $line): array
+    {
+        $shown = array_flip([...array_diff(self::PAGE_STATION_FIRST, ['slug']), ...self::PAGE_STATION_OMITTED]);
+
+        return $this->lineStations(app(LineStations::class)->forLine($line->id, $line->name))
+            ->map(fn (array $s): array => array_diff_key($s, $shown))->values()->all();
+    }
+
+    /**
+     * Parties de la fiche montrées plus bas dans la page (PAGE_DEFERRED). `$phases` : phases datées déjà
+     * calculées (build), sinon relues au besoin.
+     *
+     * @param  ?list<array<string, mixed>>  $phases
+     * @return array{signalling: list<array<string, mixed>>, sections: list<array<string, mixed>>, heritage: list<array<string, mixed>>, materials: list<array<string, mixed>>, sources: list<array<string, mixed>>}
+     */
+    private function deferredParts(Line $line, ?int $latestEraId, ?array $phases): array
+    {
+        // Sections nommées (LGV Sud-Est / Rhône-Alpes / Méditerranée…)
+        $sections = DB::table('line_sections')
+            ->where('line_id', $line->id)
+            ->orderBy('pk_start_m')
+            ->get(['name', 'alt_names', 'pk_start_m', 'pk_end_m',
+                'opening_year_from', 'opening_year_to', 'description', 'source_url'])
+            ->map(fn ($s) => [
+                'name' => $s->name,
+                'alt_names' => $s->alt_names ? json_decode($s->alt_names, true) : [],
+                'pk_start_m' => (int) $s->pk_start_m,
+                'pk_end_m' => (int) $s->pk_end_m,
+                'pk_start_label' => sprintf('%d+%03d', intdiv($s->pk_start_m, 1000), $s->pk_start_m % 1000),
+                'pk_end_label' => sprintf('%d+%03d', intdiv($s->pk_end_m, 1000), $s->pk_end_m % 1000),
+                'length_km' => round(($s->pk_end_m - $s->pk_start_m) / 1000, 1),
+                'opening_year_from' => $s->opening_year_from,
+                'opening_year_to' => $s->opening_year_to,
+                'description' => $s->description,
+                // Description tirée de Wikipédia, en français : lang="fr" sur une page EN ou DE.
+                'description_lang' => $s->description !== null && app()->getLocale() !== 'fr' ? 'fr' : null,
+                'source_url' => $s->source_url,
+            ])->values()->all();
+        // Étapes de mise en service de chaque section : les phases datées de ses années d'ouverture (phases
+        // relues seulement si la ligne a des sections).
+        if ($sections !== []) {
+            $sections = self::sectionStages($sections, $phases ?? LinePhases::forLine($line)['phases']);
+        }
+
+        $sources = DB::table('line_sources')->where('line_id', $line->id)
+            ->get(['source_type', 'source_url', 'fetched_at', 'fields_provided']);
+
+        return [
+            // Sans la signalisation en cabine déjà nommée (« TVM 300 » une fois, pas deux).
+            'signalling' => $latestEraId
+                ? app(SignallingRanges::class)->forLine($line->id, $latestEraId, withoutBlockSystems: true)
+                : [],
             'sections' => $sections,
-            'events' => $events,
             // Exploitations associatives (trains touristiques, vélorails), cf. vff:import-heritage-lines.
             'heritage' => $this->heritageOperations($line->id),
-            // Le plus récent d'abord (LineMaterialEnd::sort : séries en service, puis fin la plus récente, puis
-            // début) ; périodes de circulation sur la ligne datées par une source (vff:import-material-periods),
-            // les plus anciennes d'abord.
-            // Une série reliée par plusieurs sources (import et contribution validée) n'apparaît qu'une fois.
-            'materials' => LineMaterialEnd::sort($line->materials->unique('id')->values()->map(fn ($m) => [
+            'materials' => $this->materials($line),
+            // Données de la fiche : sources de la ligne (line_sources, lien réparé) et sources des
+            // tronçons affichés (tracé, vitesses, électrification, signalisation), cf. dataSources().
+            'sources' => $this->dataSources($line, $sources, $latestEraId),
+        ];
+    }
+
+    /**
+     * Matériel roulant de la ligne, avec ses périodes et relations sur la ligne.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function materials(Line $line): array
+    {
+        // Médias (envois locaux, Commons…) servis paginés par GET /api/v1/lines/{slug}/media (SheetGallery).
+        $line->load('materials');
+        // Liens de la ligne et leurs périodes sûres, lus une fois : périodes de chaque série (toutes sources
+        // réunies, de la plus ancienne à la plus récente) et relations assurées (LineMaterial::relations), datées
+        // ou non : une relation sans date (« Argentan - Granville ») se montre aussi.
+        $materialLinks = LineMaterial::query()->where('line_id', $line->id)->with(['material', 'shownPeriods'])->get();
+        // Périodes, borne d'électrification, doute et famille de chaque série, comme l'API (LineMaterialFacts).
+        $facts = LineMaterialFacts::forLine($line, $materialLinks);
+        $materialRelations = $materialLinks->groupBy('material_id')
+            ->map(fn ($links): array => array_values($links->flatMap(fn (LineMaterial $l): array => $l->relations($l->shownPeriods))->keyBy('label')->all()))
+            ->all();
+
+        // Le plus récent d'abord (LineMaterialEnd::sort : séries en service, puis fin la plus récente, puis
+        // début) ; périodes de circulation sur la ligne datées par une source (vff:import-material-periods),
+        // les plus anciennes d'abord. Une famille repliée dans ses versions liées n'a pas de tuile.
+        // Une série reliée par plusieurs sources (import et contribution validée) n'apparaît qu'une fois.
+        return LineMaterialEnd::sort($line->materials->unique('id')->reject(fn ($m) => $facts->folded($m->id))->values()->map(function ($m) use ($facts, $materialRelations): array {
+            $periods = $facts->periods($m->id);
+
+            return [
                 'slug' => $m->slug,
                 'name' => $m->name,
-                'type' => $m->type,
+                'type' => $m->type->value,
                 // `builder` : noms joints, coupés à 255 caractères (« … ») pour les séries aux nombreux
                 // constructeurs ; `builders` : la liste complète des noms (Wikidata P176), sans doublon. Un
                 // constructeur sans libellé (identifiant Wikidata seul) n'est dans aucun des deux.
@@ -352,26 +476,25 @@ final class LineSheet
                 // Retrait de la série contredit par une période datée sur cette ligne (CC 80000 : retrait 1964 d'après
                 // Wikidata, « jusqu'en 1977 » sur Paris - Argentan - Granville d'après son article) : il n'est pas
                 // montré comme un fait, et reste lisible dans `in_service_to_contradicted`.
-                'in_service_to' => self::contradictedRetirement($m->in_service_to, $materialPeriods[$m->id] ?? []) ? null : $m->in_service_to,
-                'in_service_to_contradicted' => self::contradictedRetirement($m->in_service_to, $materialPeriods[$m->id] ?? []) ? $m->in_service_to : null,
-                'periods' => $materialPeriods[$m->id] ?? [],
+                'in_service_to' => self::contradictedRetirement($m->in_service_to, $periods) ? null : $m->in_service_to,
+                'in_service_to_contradicted' => self::contradictedRetirement($m->in_service_to, $periods) ? $m->in_service_to : null,
+                'periods' => $periods,
                 'relations' => $materialRelations[$m->id] ?? [],
+                // Date la plus ancienne possible sur la ligne et son motif (`reason` : `electrification`), null sans borne.
+                // `conflict` : une période sourcée commence avant (elle garde sa date ; électrification plus ancienne
+                // probablement absente de VFF).
+                'earliest_on_line' => $facts->earliest($m->id),
+                // Lien que toutes les sources mettent en doute (essai, présentation, commande, acheminement à vide…) :
+                // `LineMaterialDoubt::REASONS`, null pour une série qui a circulé. La fiche le range à part.
+                'link_doubt' => $facts->doubt($m->id),
+                // Famille dont la série est une version, quand la famille est aussi liée à la ligne.
+                'family' => $facts->family($m->id),
                 // Vignette de la photo de la série (Commons) et son crédit, null sans photo.
                 'image' => Material::thumbnail($m->image),
                 // Fin de circulation sur la ligne, sinon de la série, sinon inconnue (LineMaterialEnd), avec sa source.
-                'end' => LineMaterialEnd::of($m, $materialPeriods[$m->id] ?? []),
-            ])->all()),
-        ];
-
-        if (! $forPage) {
-            return $sheet;
-        }
-
-        return [
-            ...array_diff_key($sheet, array_flip(self::PAGE_OMITTED)),
-            'portions_count' => count($phases['portions']),
-            'portions_version' => $phases['version'],
-        ];
+                'end' => LineMaterialEnd::of($m, $periods),
+            ];
+        })->all());
     }
 
     /**
@@ -535,6 +658,31 @@ final class LineSheet
         return collect($data['stations'])->map(fn ($s) => $this->stationProps($s))->values();
     }
 
+    /**
+     * Gares de LineStations::forLine servies hors du site : dates d'ouverture et de fermeture et bornes de desserte
+     * sans source redistribuable remplacées par celles d'une source servie, ou nulles (RedistributableDates).
+     *
+     * @param  list<array<string, mixed>>  $stations
+     * @return list<array<string, mixed>>
+     */
+    private static function offSiteStations(RedistributableDates $rule, array $stations): array
+    {
+        $stations = $rule->stations($stations);
+        $requests = [];
+        foreach ($stations as $i => $st) {
+            $requests["{$i}:start"] = ['bound' => $st['service_start'], 'role' => 'start', 'station_id' => (int) $st['id']];
+            $requests["{$i}:end"] = ['bound' => $st['service_end'], 'role' => 'end', 'station_id' => (int) $st['id']];
+        }
+        $bounds = $requests === [] ? [] : $rule->serviceBounds($requests);
+        foreach ($stations as $i => $st) {
+            $stations[$i]['service_start'] = $bounds["{$i}:start"] ?? null;
+            $stations[$i]['service_end'] = $bounds["{$i}:end"] ?? null;
+            $stations[$i]['closed_year'] = $st['closed_at'] !== null ? (int) substr((string) $st['closed_at'], 0, 4) : null;
+        }
+
+        return $stations;
+    }
+
     /** Gare de LineStations::forLine au format de la fiche (états par ère réduits au statut affiché). */
     private function stationProps(array $s): array
     {
@@ -566,6 +714,7 @@ final class LineSheet
             'service_end' => $s['service_end'] ?? null,
             'opened_at' => $s['opened_at'],
             'opened_precision' => $s['opened_precision'],
+            'opened_after' => $s['opened_after'] ?? null,
             // « inferred:… » : date déduite de l'ouverture de la ligne, dite telle dans la liste des gares.
             'opened_source' => $s['opened_source'] ?? null,
             'closed_at' => $s['closed_at'],
@@ -629,6 +778,17 @@ final class LineSheet
         unset($d);
 
         return $decades;
+    }
+
+    /**
+     * Autres noms de la ligne servis hors du site (GraphQL `Line.alt_names`) : historicalNames sans les noms tirés
+     * d'une source non commerciale (RedistributableDates::lineNames), les noms seuls.
+     *
+     * @return list<string>
+     */
+    public function otherNames(Line $line): array
+    {
+        return array_column(app(RedistributableDates::class)->lineNames($this->historicalNames($line)), 'name');
     }
 
     /**

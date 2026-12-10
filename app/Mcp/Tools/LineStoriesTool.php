@@ -4,11 +4,11 @@ namespace App\Mcp\Tools;
 
 use App\Http\Controllers\Api\LineStoryController;
 use App\Http\Resources\LineEventResource;
-use App\Mcp\Support\Lookup;
 use App\Mcp\Support\VffTool;
 use App\Models\LineEvent;
 use App\Services\Archives\LineArchives;
 use App\Services\Stories\EventStories;
+use App\Support\RedistributableDates;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\Server\Attributes\Description;
@@ -53,28 +53,26 @@ class LineStoriesTool extends VffTool
 
     protected function answer(array $input, string $lang): Response
     {
-        $line = Lookup::line($input['line']);
+        $line = $this->line($input['line']);
         if ($line === null) {
             return $this->fail('line_not_found', ['query' => $input['line']], ['suggestions' => $this->suggestions($input['line'], 'lines')]);
         }
         $stories = app(EventStories::class);
+        // Jamais un fait sans source redistribuable (RedistributableDates), comme les autres outils : ni comme
+        // événement d'une histoire, ni parmi ses sources. Un fait rapporté seulement par une telle source n'a pas d'histoire ici.
+        $rule = app(RedistributableDates::class);
         $lineData = ['slug' => $line->slug, 'code' => $line->code, 'name' => $line->name];
 
         if (! isset($input['event'])) {
-            $available = $stories->available($line, true);
-            $events = LineEvent::query()->whereIn('id', array_keys($available))->get()->keyBy('id');
             $items = [];
-            foreach ($available as $id => $counts) {
-                $event = $events->get($id);
-                if ($event instanceof LineEvent) {
-                    $items[] = [
-                        'event' => LineEventResource::make($event)->resolve(),
-                        'source_event_ids' => $counts['event_ids'],
-                        'images' => $counts['images'],
-                        'documents' => $counts['documents'],
-                        'vff_url' => self::url('/lines/'.$line->slug.'/stories/'.$id),
-                    ];
-                }
+            foreach ($rule->stories($stories->available($line, true)) as $id => $served) {
+                $items[] = [
+                    'event' => LineEventResource::make($served['event'])->resolve(),
+                    'source_event_ids' => $served['event_ids'] === [] ? [$id] : $served['event_ids'],
+                    'images' => $served['images'],
+                    'documents' => $served['documents'],
+                    'vff_url' => self::url('/lines/'.$line->slug.'/stories/'.$served['event']->id),
+                ];
             }
 
             return $this->respond(
@@ -91,6 +89,10 @@ class LineStoriesTool extends VffTool
             return $this->fail('event_not_on_line', ['event' => $input['event'], 'line' => $line->slug]);
         }
         $story = $stories->story($line, $event, true);
+        if ($story === null) {
+            return $this->fail('no_story', ['event' => $event->id], ['rules' => LineStoryController::rules()]);
+        }
+        $story = $rule->story($story);
         if ($story === null) {
             return $this->fail('no_story', ['event' => $event->id], ['rules' => LineStoryController::rules()]);
         }

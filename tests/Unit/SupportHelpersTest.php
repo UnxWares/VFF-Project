@@ -135,6 +135,15 @@ class SupportHelpersTest extends TestCase
         $this->assertStringContainsString('* 100 +', TrackPriority::drawRankSql('false'));
     }
 
+    public function test_the_covers_of_a_segment_are_looked_up_by_key_not_joined_whole(): void
+    {
+        // Sans barrière d'optimisation, PostgreSQL remonte la sous-requête latérale en jointure et lit toute
+        // la table des recouvrements (80 Mo, toutes ères) à chaque tuile (mesures dans partsJoinSql).
+        $sql = TrackPriority::partsJoinSql('ls');
+
+        $this->assertMatchesRegularExpression('/WHERE c\.segment_id = ls\.id.*?\bOFFSET 0\s*\) cov ON TRUE/s', $sql);
+    }
+
     public function test_state_ranks_put_service_before_heritage_before_closed_before_gone(): void
     {
         $sql = TrackPriority::rankSql('false');

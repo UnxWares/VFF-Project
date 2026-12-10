@@ -3,6 +3,8 @@
 namespace App\Console\Commands;
 
 use App\Events\CurrentEraRefreshed;
+use App\Services\NetworkChronology;
+use App\Services\NetworkFigures;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -27,7 +29,9 @@ use Illuminate\Support\Facades\DB;
  *      le trafic officiel (vff:classify-lines), les corrections R1/R2
  *      (vff:check-consistency --fix, non bloquant), les gares (vff:build-station-eras),
  *      les voies partagées (vff:build-shared-track) et le graphe (vff:build-network-graph) ;
- *   5. annonce le recalcul aux abonnés webhook (CurrentEraRefreshed, `current_era.refreshed`).
+ *   5. calcule d'avance les tuiles de la carte de l'ère courante jusqu'au zoom WARM_MAX_ZOOM (vff:warm-tiles) :
+ *      sa version vient de changer, celles des autres ères non (MapDataCache::eraVersions) ;
+ *   6. annonce le recalcul aux abonnés webhook (CurrentEraRefreshed, `current_era.refreshed`).
  *
  * Reconstruction complète en cours (verrou pris, processus vff:rebuild-history ou
  * vff:build-era-segments visible, verrou consultatif ou écriture des tronçons dans une
@@ -54,6 +58,12 @@ class RefreshCurrentEra extends Command
 
     /** Écritures du moteur dans une autre session : reconstruction en cours. */
     private const ENGINE_WRITES = '^\s*(insert\s+into|delete\s+from|update)\s+(line_segments|line_segment_covers|station_eras|station_edges)\M';
+
+    /**
+     * Zoom le plus fin des tuiles de l'ère courante calculées d'avance après un recalcul : la vue d'ensemble de
+     * /maps (zooms 5 et 6) et les deux zooms suivants, environ 300 tuiles et une à trois minutes de calcul.
+     */
+    public const WARM_MAX_ZOOM = 8;
 
     /** Commandes longues dont la présence reporte le recalcul. */
     private const BLOCKING_COMMANDS = ['vff:rebuild-history', 'vff:build-era-segments', 'vff:enrich-era-segments', 'vff:build-line-references'];
@@ -125,6 +135,16 @@ class RefreshCurrentEra extends Command
         }
 
         Cache::forget('home_stats');
+        // Chiffres du réseau (/network, /api/v1/stats/network) : la ligne de l'ère courante vient de changer.
+        app(NetworkFigures::class)->refresh();
+        // Chronologie (/chronology, /api/v1/chronology, et « Ce jour-là » qui la lit) : elle s'arrête au jour du calcul.
+        app(NetworkChronology::class)->refresh();
+        // Chiffres des départements, des compagnies et de la couverture (rangés sans expiration) : recalculés s'ils
+        // sont périmés, sans attendre que les données se calment (ce passage vient de les changer).
+        $this->call('vff:refresh-stale-figures', ['--now' => true]);
+        // Tuiles de la carte de l'ère courante, sous sa nouvelle version : le premier visiteur de la journée les trouve
+        // calculées. Une tuile en échec est signalée par la commande sans faire échouer le recalcul.
+        $this->call('vff:warm-tiles', ['--era' => [(string) $era->year], '--max-zoom' => (string) self::WARM_MAX_ZOOM, '--fields' => 'map', '--pause-ms' => '20']);
         // Webhooks `current_era.refreshed` (abonnés de l'API).
         CurrentEraRefreshed::dispatch((int) $era->year, $today, count($lineIds), count($stationIds));
         $this->info('✓ Ère courante recalculée au '.$today.'.');

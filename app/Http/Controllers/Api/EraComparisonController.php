@@ -18,13 +18,6 @@ use Illuminate\Http\Response;
 #[Group('Cartographie par ère', "Le réseau tel qu'il était à la fin d'une décennie : tracés et gares en GeoJSON, tuiles vectorielles MVT pour MapLibre.", weight: 1)]
 class EraComparisonController extends Controller
 {
-    /** En-têtes de la tuile des ères empilées (cache court, CORS ouvert). */
-    private const TILE_HEADERS = [
-        'Content-Type' => 'application/x-protobuf',
-        'Cache-Control' => 'public, max-age=60',
-        'Access-Control-Allow-Origin' => '*',
-    ];
-
     public function __construct(
         private readonly EraComparison $comparison,
         private readonly NetworkErosion $erosion,
@@ -124,12 +117,13 @@ class EraComparisonController extends Controller
         }
         [$from, $to] = $pair;
 
-        // Cache serveur, ETag et gzip comme les tuiles d'une ère (MapDataCache).
+        // Cache serveur, ETag et gzip comme les tuiles d'une ère (MapDataCache), sous la version des deux ères.
         return $this->cache->tile(
             $request,
             "compare:{$from->year}:{$to->year}:{$z}:{$x}:{$y}",
             $z,
             fn (): string => $this->comparison->tile($from->id, $to->id, $z, $x, $y),
+            $this->cache->compareVersion((int) $from->year, (int) $to->year),
         );
     }
 
@@ -149,17 +143,27 @@ class EraComparisonController extends Controller
      * grille de la tuile, géométrie simplifiée à partir du zoom 10), elle sert à la carte du site et
      * dessine aussi les tracés d'une source dont la licence n'autorise pas la redistribution. Pour
      * réutiliser des tracés, servez-vous des exports qui suivent la règle des droits.
+     *
+     * Cache : comme les tuiles d'une ère (`ETag`, gzip), sous la version des données de toutes les ères
+     * (`stackVersion` des props de la page `/maps`) ; un an, immuable, quand `v` vaut cette version.
      */
     #[PathParameter('z', 'Niveau de zoom, de 0 à 14 (au-delà, MapLibre agrandit la tuile 14).', example: 6)]
     #[PathParameter('x', 'Colonne de la tuile dans la grille XYZ.', example: 32)]
     #[PathParameter('y', 'Rangée de la tuile dans la grille XYZ.', example: 22)]
     #[ApiResponse(200, 'Tuile MVT (protobuf binaire).')]
     #[ApiResponse(404, 'Tuile hors de la grille XYZ, ou zoom supérieur à 14.')]
-    public function stackedTile(int $z, int $x, int $y): Response
+    public function stackedTile(Request $request, int $z, int $x, int $y): Response
     {
         abort_unless(MapTiles::onGrid($z, $x, $y), 404);
 
-        return response($this->erosion->tile($z, $x, $y), 200, self::TILE_HEADERS);
+        // Cache serveur, ETag et gzip comme les tuiles d'une ère, sous la version de toutes les ères.
+        return $this->cache->tile(
+            $request,
+            "stack:{$z}:{$x}:{$y}",
+            $z,
+            fn (): string => $this->erosion->tile($z, $x, $y),
+            $this->cache->stackVersion(),
+        );
     }
 
     /**

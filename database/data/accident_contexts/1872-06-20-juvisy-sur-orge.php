@@ -7,11 +7,11 @@ return [
     'checked_on' => '2026-11-22',
     'sources' => [
         'delpher-1872-06-24-arnhemsche' => [
-            'provider' => 'presse',
+            'provider' => 'delpher',
             'kind' => 'press',
             'reliability' => 'press',
             'title' => 'Gemengde berigten',
-            'publisher' => 'Arnhemsche courant (presse néerlandaise numérisée, Delpher)',
+            'publisher' => 'Arnhemsche courant  (Delpher, Koninklijke Bibliotheek)',
             'author' => null,
             'published' => '1872-06-24',
             'locator' => 'p. 2',
@@ -19,6 +19,7 @@ return [
             'access' => 'open',
             'consulted_on' => '2026-11-22',
             'note' => 'Brève : le 20, à Juvisy, le train d\'Orléans à Paris est entré en collision avec un train de marchandises ; la locomotive et le tender ont déraillé, le train a pris feu, cinq personnes sont mortes dans les flammes, vingt à trente sont plus ou moins gravement blessées (texte OCR, chiffre des blessés peu lisible).',
+            'facts' => ['date' => '1872-06-20', 'commune_insee' => '91326', 'deaths' => 5],
         ],
     ],
     'sections' => [

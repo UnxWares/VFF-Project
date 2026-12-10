@@ -34,12 +34,16 @@ class LineProfileController extends Controller
         ],
         'rack' => null,
         'sourced_grade' => null,
+        'sourced_grade_compared' => null,
         'points' => [[0, 578.9, -145], [100, 578.3, -45], [5200, 756.2, 5111], [10500, 958.6, 10425]],
         'structures' => [['from_m' => 700, 'to_m' => 900, 'kind' => 'bridge']],
-        'altitude_sources' => ['bdtopo' => 339, 'rge_alti' => 5, 'interpolated' => 24, 'missing' => 0],
+        'altitude_sources' => ['bdtopo' => 339, 'rge_alti' => 5, 'rge_track' => 0, 'interpolated' => 24, 'missing' => 0],
         'gaps' => [],
         'branches' => [],
+        'trace_holes' => ['count' => 0, 'length_m' => 0, 'share' => 0.0, 'ranges' => []],
         'terrain_ranges' => [['from_m' => 25900, 'to_m' => 26300]],
+        'track_estimate_ranges' => [],
+        'track_estimate' => null,
         'stations' => [
             ['slug' => 'st-gervais-les-bains-le-fayet', 'name' => 'St-Gervais-les-Bains-Le Fayet', 'distance_m' => 145, 'altitude_m' => 578.4, 'pk_m' => 0, 'status' => 'active', 'offset_m' => 17],
             ['slug' => 'chamonix-montenvers', 'name' => 'Chamonix-Montenvers', 'distance_m' => 19160, 'altitude_m' => 1037.1, 'pk_m' => null, 'status' => 'tourist', 'offset_m' => 68],
@@ -83,7 +87,20 @@ class LineProfileController extends Controller
      * sur un pont sans altitude, interpolation linéaire entre les deux têtes de l'ouvrage ;
      * rien hors de France. Les points qui s'écartent de plus de 20 m de leurs voisins sont
      * interpolés. `altitude_sources` compte les points de chaque origine (`bdtopo`, `rge_alti`,
-     * `interpolated`, `missing`).
+     * `rge_track`, `interpolated`, `missing`).
+     *
+     * **Voie estimée d'après le terrain** (`rge_track`, profils calculés avec cette option) : là où
+     * la BD TOPO ne donne pas l'altitude de la voie, la plateforme est repérée sur une coupe en
+     * travers du RGE ALTI (bande plate de 4 à 14 m la plus proche du tracé, sur ±15 m : crête de
+     * remblai ou fond de tranchée), puis lissée le long de la ligne. `track_estimate_ranges` donne
+     * ces parties, `track_estimate` la méthode et l'erreur mesurée (null sans point estimé) :
+     * `accuracy` = écarts avec le MNT LiDAR HD de l'IGN sous la voie (2 642 points de voies en
+     * service, au pas de 100 m, hors ouvrages) selon l'écart entre le tracé et la voie
+     * (`trace_offset_m` = 5, 10 ou 20 m) : médiane, 90e et 99e centiles en mètres, parts sous 1 m
+     * et 2 m (0 à 1), 90e centile de l'écart de pente sur 1 km en ‰ et part à moins de 1 ‰ ;
+     * `bridges` = ponts interpolés entre les culées, comparés à la BD TOPO. Un tracé ancien peut
+     * s'écarter de la voie de 10 à 30 m : l'erreur est alors celle des lignes 10 et 20 m. La
+     * déclivité la plus forte n'est pas publiée sur ces points, comme sur le terrain.
      *
      * **Chiffres** (`summary`) : `ascent_m` et `descent_m` = dénivelés positif et négatif cumulés
      * dans le sens du parcours. Méthode (`climb_method`) : les altitudes du terrain (RGE ALTI) sont
@@ -115,23 +132,46 @@ class LineProfileController extends Controller
      *
      * **Déclivité d'une source écrite** (`sourced_grade`) : quand la déclivité mesurée n'est pas
      * publiée pour cause de terrain seul, de tunnel ou de points interpolés, et qu'une source écrite
-     * la donne (liste versionnée `database/data/sourced_grades.php` : champ « pente » de l'infobox
-     * de l'article de Wikipédia de la ligne), `sourced_grade` donne `max_grade_permil` (déclivité la
-     * plus forte selon la source, en ‰, sans position ni sens) et `source` (`provider` =
-     * `wikipedia`, `title`, `url` = permalien de la révision lue, `license` = `CC BY-SA 4.0`).
-     * `null` sinon : une déclivité mesurée publiée n'est jamais remplacée, une ligne à crémaillère a
-     * `rack`. Contrôle sur 235 lignes mesurées sur la voie : 141 à 2 ‰ près, 210 à 5 ‰ près
-     * (l'infobox donne souvent la pente d'un point, la mesure celle d'une rampe d'1 km).
+     * la donne, `sourced_grade` donne `max_grade_permil` (déclivité la plus forte selon la source,
+     * en ‰, sans position ni sens), `covered_share` (part de la ligne décrite par la source, de 0
+     * à 1 ; `null` quand la source porte sur toute la ligne) et `source` (`provider`, `title`,
+     * `url`, `license`, `attribution` : mention due à l'auteur). Deux fournisseurs :
+     * `wikipedia` (`database/data/sourced_grades.php` : champ « pente » de l'infobox ou texte de
+     * l'article de Wikipédia ; `url` = permalien de la révision lue, `license` = `CC BY-SA 4.0`,
+     * `attribution` = `Wikipédia`) et `sncf` (`database/data/sourced_grades_sncf.php`, commande
+     * `vff:import-sncf-grades` : segment le plus raide du jeu « Caractéristique des voies et
+     * déclivité » ; `url` = page du jeu filtrée sur la ligne, `license` = `ODbL 1.0`,
+     * `attribution` = `SNCF Réseau`). Le jeu SNCF ne décrit qu'une partie des voies : il n'est repris
+     * que pour une ligne couverte à 10 % au moins, et une valeur au-dessus de 60 ‰ hors ligne de
+     * montagne ou de plus de 3 fois la déclivité mesurée est écartée. `null` sinon : une déclivité
+     * mesurée publiée n'est jamais remplacée, une ligne à crémaillère a `rack`. Contrôle sur 235
+     * lignes de Wikipédia mesurées sur la voie : 141 à 2 ‰ près, 210 à 5 ‰ près (l'infobox donne
+     * souvent la pente d'un point, la mesure celle d'une rampe d'1 km).
+     *
+     * **Source à côté de la mesure** (`sourced_grade_compared`) : quand la déclivité mesurée est
+     * publiée et qu'une source écrite en donne une (mêmes fichiers et même forme que
+     * `sourced_grade`), elle est servie à côté, jamais à sa place, avec `difference_permil` = mesure
+     * moins source, en ‰ arrondi au dixième (positif : la mesure est plus forte). `null` sinon.
+     *
+     * **Continuité du tracé** (`trace_holes`) : vrais trous du tracé de référence, sans les trous
+     * conventionnels posés devant chaque embranchement : `count`, `length_m` (longueur cumulée, à vol
+     * d'oiseau entre les bords de chaque trou : la voie disparue était au moins aussi longue), `share`
+     * (part des trous dans le parcours connu plus les trous, de 0 à 1 ; `null` pour un profil
+     * antérieur au 21/11/2026) et `ranges` (bornes de chaque trou, en distances). Les chiffres de
+     * `summary` ne portent que sur la partie connue.
      *
      * **Autres listes** : `structures` = tunnels (`tunnel`) et ponts (`bridge`) de la BD TOPO sous
      * le parcours, en distances ; `gaps` = trous du tracé, sans altitude ; `terrain_ranges` = parties
-     * dont l'altitude est celle du terrain (RGE ALTI) et non de la voie ; `stations` = toutes les
+     * dont l'altitude est celle du terrain (RGE ALTI) et non de la voie ; `track_estimate_ranges` =
+     * parties à l'altitude de la voie estimée d'après le terrain ; `stations` = toutes les
      * gares rattachées à la ligne (fermées comprises : `status` = `declassified`), projetées sur le
      * parcours, avec leur distance, leur altitude (null dans un trou), leur PK officiel (`pk_m`,
      * en mètres, null s'il est inconnu ou seulement estimé) et leur écart au parcours (`offset_m`).
      *
      * Les profils sont calculés à l'avance, ligne par ligne : une ligne sans profil répond 404 avec
-     * `error` = `profile_not_computed`.
+     * `error` = `profile_not_computed` et le motif dans `reason` : `no_trace` (aucun tracé connu de la
+     * ligne), `outside_france` (tracé entièrement hors de France, où l'IGN ne donne pas d'altitude) ou
+     * `not_computed` (calcul possible, pas encore fait).
      *
      * @response array{
      *     line: array{slug: string, code: ?string, name: string},
@@ -143,13 +183,20 @@ class LineProfileController extends Controller
      *         climb_method: array{method: string, threshold_m: float, terrain_smoothing_m: float}},
      *     rack: array{system: string, extent: string|null, max_grade_permil: int, braking_only: bool,
      *         source: array{provider: string, title: string, url: string, license: string}}|null,
-     *     sourced_grade: array{max_grade_permil: float, source: array{provider: string, title: string, url: string, license: string}}|null,
+     *     sourced_grade: array{max_grade_permil: float, covered_share: float|null, source: array{provider: string, title: string, url: string, license: string, attribution: string}}|null,
+     *     sourced_grade_compared: array{max_grade_permil: float, covered_share: float|null, difference_permil: float, source: array{provider: string, title: string, url: string, license: string, attribution: string}}|null,
      *     points: array<array{0: int, 1: float|null, 2: int|null}>,
      *     structures: array<array{from_m: int, to_m: int, kind: string}>,
-     *     altitude_sources: array{bdtopo: int, rge_alti: int, interpolated: int, missing: int},
+     *     altitude_sources: array{bdtopo: int, rge_alti: int, rge_track: int, interpolated: int, missing: int},
      *     gaps: array<array{from_m: int, to_m: int}>,
      *     branches: array<array{from_m: int, to_m: int}>,
+     *     trace_holes: array{count: int, length_m: int, share: float|null, ranges: array<array{from_m: int, to_m: int}>},
      *     terrain_ranges: array<array{from_m: int, to_m: int}>,
+     *     track_estimate_ranges: array<array{from_m: int, to_m: int}>,
+     *     track_estimate: array{method: string, calibrated_on: string, reference: string, step_m: int,
+     *         accuracy: array<array{trace_offset_m: int, points: int, median_m: float, p90_m: float, p99_m: float,
+     *             under_1m_share: float, under_2m_share: float, grade_1km_p90_permil: float, grade_1km_within_1_permil_share: float}>,
+     *         bridges: array{points: int, median_m: float, p90_m: float}}|null,
      *     stations: array<array{slug: string, name: string, distance_m: int, altitude_m: float|null, pk_m: int|null, status: string, offset_m: int}>,
      *     computed_at: string,
      *     provenance: array{provider: ?string, name: ?string, license: ?string, license_status: ?string}
@@ -158,7 +205,7 @@ class LineProfileController extends Controller
     #[PathParameter('line', 'Identifiant (slug) de la ligne, tel que renvoyé par la recherche ou par les GeoJSON (`line_slug`). Les lignes du réseau ferré national sont nommées `rfn-` suivi de leur code à 6 chiffres.', example: 'rfn-896000')]
     #[QueryParameter('max_points', 'Nombre de points au plus (10 à 5 000) : profil allégé, points régulièrement espacés plus les deux bouts, le point le plus bas, le plus haut et les bords des trous. Par défaut : tous les points.', type: 'int', example: 200)]
     #[ApiResponse(200, 'Profil en long de la ligne.', examples: [self::EXAMPLE])]
-    #[ApiResponse(404, 'Ligne inconnue, ou profil pas encore calculé pour cette ligne (`error` = `profile_not_computed`).', examples: [['error' => 'profile_not_computed', 'message' => 'Le profil en long de cette ligne n\'est pas encore calculé.']])]
+    #[ApiResponse(404, 'Ligne inconnue, ou pas de profil pour cette ligne (`error` = `profile_not_computed`, motif dans `reason` : `no_trace`, `outside_france` ou `not_computed`).', examples: [['error' => 'profile_not_computed', 'reason' => 'outside_france', 'message' => 'Profil en long impossible : le tracé de cette ligne est entièrement hors de France, où l\'IGN ne donne pas d\'altitude.']])]
     #[ApiResponse(422, 'Paramètre invalide (`max_points` hors de 10 à 5 000).', examples: [['message' => 'The max points field must be between 10 and 5000.', 'errors' => ['max_points' => ['The max points field must be between 10 and 5000.']]]])]
     #[ApiResponse(429, ErrorExamples::TOO_MANY_REQUESTS, examples: [ErrorExamples::TOO_MANY_REQUESTS_BODY])]
     public function show(Line $line, Request $request, LineProfiles $profiles): JsonResponse
@@ -167,10 +214,7 @@ class LineProfileController extends Controller
 
         $profile = $profiles->forLine($line, $request->filled('max_points') ? $request->integer('max_points') : null);
         if ($profile === null) {
-            return response()->json([
-                'error' => 'profile_not_computed',
-                'message' => 'Le profil en long de cette ligne n\'est pas encore calculé.',
-            ], 404);
+            return self::notComputed($line, $profiles);
         }
 
         return response()->json([
@@ -197,7 +241,8 @@ class LineProfileController extends Controller
      * (`seq`), sa distance le long du parcours (`distance_m`, trous compris), son PK estimé
      * (`pk_m`, calé sur les PK officiels des gares, null sans calage ou sur un embranchement),
      * son altitude (`altitude_m`, mètres NGF-IGN69, null sans valeur), la provenance de la mesure
-     * (`source` : `bdtopo` = altitude de la voie dans la BD TOPO, `rge_alti` = altitude du terrain ;
+     * (`source` : `bdtopo` = altitude de la voie dans la BD TOPO, `rge_alti` = altitude du terrain,
+     * `rge_track` = altitude de la voie estimée d'après le terrain, erreur dans `track_estimate` du profil ;
      * null si l'altitude est interpolée, absente, ou d'un profil calculé avant le 21/11/2026),
      * `interpolated` (altitude interpolée entre deux mesures : tunnel, pont, point aberrant, petit
      * trou), l'ouvrage sous le point (`structure` : `tunnel`, `bridge` ou null), le morceau continu
@@ -221,7 +266,7 @@ class LineProfileController extends Controller
     #[QueryParameter('pk_to_m', 'PK de fin en mètres (borne incluse).', type: 'int', example: 45900)]
     #[QueryParameter('max_points', 'Nombre de points au plus (10 à 5 000). Par défaut : tous.', type: 'int', example: 500)]
     #[ApiResponse(200, 'Points du profil.', examples: [self::POINTS_EXAMPLE])]
-    #[ApiResponse(404, 'Ligne inconnue, ou profil pas encore calculé (`error` = `profile_not_computed`).', examples: [['error' => 'profile_not_computed', 'message' => 'Le profil en long de cette ligne n\'est pas encore calculé.']])]
+    #[ApiResponse(404, 'Ligne inconnue, ou pas de profil (`error` = `profile_not_computed`, motif dans `reason` : `no_trace`, `outside_france` ou `not_computed`).', examples: [['error' => 'profile_not_computed', 'reason' => 'not_computed', 'message' => 'Le profil en long de cette ligne n\'est pas encore calculé.']])]
     #[ApiResponse(422, 'Paramètre invalide (`pk_to_m` inférieur à `pk_from_m`, `max_points` hors de 10 à 5 000).', examples: [['message' => 'The pk to m field must be greater than or equal to 15000.', 'errors' => ['pk_to_m' => ['The pk to m field must be greater than or equal to 15000.']]]])]
     #[ApiResponse(429, ErrorExamples::TOO_MANY_REQUESTS, examples: [ErrorExamples::TOO_MANY_REQUESTS_BODY])]
     public function points(Line $line, Request $request, LineProfiles $profiles): JsonResponse
@@ -233,7 +278,7 @@ class LineProfileController extends Controller
         ]);
         $profile = $profiles->find($line);
         if ($profile === null) {
-            return self::notComputed();
+            return self::notComputed($line, $profiles);
         }
         $points = $profiles->detailedPoints(
             $profile,
@@ -278,7 +323,7 @@ class LineProfileController extends Controller
         $request->validate(['pk_m' => 'required|integer|between:-100000,5000000']);
         $profile = $profiles->find($line);
         if ($profile === null) {
-            return self::notComputed();
+            return self::notComputed($line, $profiles);
         }
         $at = $profiles->altitudeAtPk($profile, $request->integer('pk_m'));
         if ($at === null) {
@@ -295,11 +340,19 @@ class LineProfileController extends Controller
         ])->header('Cache-Control', 'public, max-age=3600');
     }
 
-    private static function notComputed(): JsonResponse
+    /** 404 d'une ligne sans profil, avec son motif (LineProfiles::unavailable). */
+    private static function notComputed(Line $line, LineProfiles $profiles): JsonResponse
     {
+        $reason = $profiles->unavailable($line)['reason'] ?? 'not_computed';
+
         return response()->json([
             'error' => 'profile_not_computed',
-            'message' => 'Le profil en long de cette ligne n\'est pas encore calculé.',
+            'reason' => $reason,
+            'message' => match ($reason) {
+                'no_trace' => 'Profil en long impossible : aucun tracé de cette ligne n\'est connu.',
+                'outside_france' => 'Profil en long impossible : le tracé de cette ligne est entièrement hors de France, où l\'IGN ne donne pas d\'altitude.',
+                default => 'Le profil en long de cette ligne n\'est pas encore calculé.',
+            },
         ], 404);
     }
 }
