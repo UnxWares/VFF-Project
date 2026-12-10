@@ -577,7 +577,7 @@ renouvellement() {
 etape_nginx() {
     exiger_root || { info "nginx non vérifié sans root"; return 0; }
     local f
-    for f in vff-security-headers.conf vff-php.conf vff-tls.conf vff-reverb.conf; do
+    for f in vff-security-headers.conf vff-php.conf vff-php-tuiles.conf vff-tls.conf vff-reverb.conf; do
         poser "$DEPOT/deploy/nginx/snippets/$f" "/etc/nginx/snippets/$f" 0644
     done
     # Le site, avec le proxy WebSocket décommenté quand le temps réel est activé. Fichier préparé dans un dossier
@@ -592,7 +592,8 @@ etape_nginx() {
     fi
     poser "$prepare" /etc/nginx/conf.d/vff-project.org.conf 0644
     local d
-    for d in /etc/nginx/vff-optional /var/www/acme; do
+    # /var/cache/nginx : parent du cache des tuiles (fastcgi_cache_path), dont nginx crée lui-même le dossier.
+    for d in /etc/nginx/vff-optional /var/www/acme /var/cache/nginx; do
         if [ -d "$d" ]; then ok "$d"; elif appliquer; then install -d -m 0755 "$d"; fait "$d"; else manque "$d absent" "sudo install -d -m 0755 $d"; fi
     done
     if nginx -t >/dev/null 2>&1; then ok "nginx -t"; else

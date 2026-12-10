@@ -23,7 +23,10 @@ gares dont un événement est daté depuis le dernier passage :
    `vff:enrich-era-segments --line=…` (ligne par ligne), puis pour l'ère courante
    `vff:classify-lines`, `vff:check-consistency --fix` (non bloquant),
    `vff:build-station-eras`, `vff:build-shared-track`, `vff:build-network-graph`
-   (gares seules : seulement les gares et le graphe).
+   (gares seules : seulement les gares et le graphe) ;
+5. enfin `vff:warm-tiles --era=<courante> --max-zoom=8` : les tuiles de la carte de l'ère courante, dont la
+   version vient de changer, sont calculées avant la première visite. Les autres ères gardent leur version, donc
+   leurs tuiles (cache du serveur, de nginx et des navigateurs).
 
 Reconstruction complète en cours, la commande **reporte** (succès, fichier d'état
 inchangé, la fenêtre sera rattrapée au passage suivant) si :

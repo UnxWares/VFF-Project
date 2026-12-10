@@ -13,6 +13,7 @@ Elle n'est déployée par personne : c'est un modèle, posé sur le serveur par 
 | `deploy/nginx/vff-project.org.conf`          | Site complet : contexte http (journaux, limites, gzip) et trois blocs `server`         |
 | `deploy/nginx/snippets/vff-security-headers.conf` | En-têtes de sécurité des fichiers statiques                                       |
 | `deploy/nginx/snippets/vff-php.conf`         | Transmission à PHP-FPM                                                                 |
+| `deploy/nginx/snippets/vff-php-tuiles.conf`  | Transmission à PHP-FPM des tuiles versionnées de la carte, avec le cache disque de nginx |
 | `deploy/nginx/snippets/vff-tls.conf`         | Protocoles et chiffrements TLS                                                         |
 | `deploy/nginx/snippets/vff-reverb.conf`      | Proxy WebSocket vers Laravel Reverb (temps réel, inclus seulement s'il est activé)     |
 | `deploy/nginx/optional/brotli.conf.example`  | Compression brotli, si le module est installé                                          |
@@ -72,6 +73,8 @@ puis `nginx -t` et rechargement. Le fichier contient des directives du contexte 
   `optional/brotli.conf.example` (modules à charger dans `nginx.conf`, fichier à copier dans
   `/etc/nginx/vff-optional/`). Sans lui, gzip seul suffit.
 - **`server_tokens off`** : pas de numéro de version.
+- **`fastcgi_cache_path … vff_tuiles`**, `map … $vff_tuile_gzip`, `map … $vff_tuile_sans_version` : cache disque
+  des tuiles versionnées de la carte, voir « Cache des tuiles de la carte » plus bas.
 
 ### Serveur HTTP (port 80)
 
@@ -130,7 +133,47 @@ pas activé (UDP 443 à ouvrir et `listen 443 quic` à ajouter si souhaité).
   `%{REQUEST_URI}e`) ; le journal d'accès de PHP-FPM est désactivé par défaut.
 - **PHP-FPM** : `location = /index.php` n'ajoute aucun `add_header`. Laravel pose HSTS, `nosniff`,
   `X-Frame-Options` (sauf `/embed/*`, intégrable ailleurs), `Referrer-Policy`, `Permissions-Policy` et la
-  CSP des pages : les ajouter ici créerait des doublons. nginx ne met jamais en cache une réponse PHP.
+  CSP des pages : les ajouter ici créerait des doublons. nginx ne met en cache aucune réponse PHP, sauf les tuiles
+  versionnées de la carte (section suivante).
+
+### Cache des tuiles de la carte
+
+La carte `/maps` demande ses tracés par tuiles (`/api/v1/eras/{ère}/tiles/{z}/{x}/{y}.mvt?fields=map&v=…`), la
+comparaison de deux ères (`/api/v1/eras/{ère}/compare/{autre}/tiles/…?v=…`) et les gares d'une ère
+(`/api/v1/eras/{ère}/stations.geojson?v=…`). `v` est la version des données de l'ère
+(`App\Services\MapDataCache::eraVersions`), donnée par la page : elle change quand un recalcul change l'ère, et
+seulement alors. Une adresse versionnée sert donc toujours les mêmes octets : Laravel la déclare
+`Cache-Control: public, max-age=31536000, immutable`, et nginx la garde sur disque.
+
+- **Location** `~ ^/api/v1/eras/…(tiles|compare/…/tiles|stations.geojson)$` : appelle PHP-FPM par
+  `snippets/vff-php-tuiles.conf` (pas de redirection interne vers `/index.php`).
+- **Zone** `vff_tuiles` : `/var/cache/nginx/vff-tuiles`, 5 Go au plus (environ 100 000 tuiles de 10 à 160 Ko
+  compressées), une entrée non lue depuis 30 jours est retirée. Le dossier parent `/var/cache/nginx` doit exister
+  (étape nginx de `deploy/bin/mise-en-production.sh`) ; nginx crée `vff-tuiles` au démarrage.
+- **Clé** : méthode, hôte, adresse complète (`$request_uri`, version comprise) et compression demandée (`gz` ou
+  `brut`, `$vff_tuile_gzip`) : Laravel envoie le corps compressé ou brut selon `Accept-Encoding`.
+- **Sans version** (`?v=` absent ou vide, clients de l'API) : ni lue ni gardée (`fastcgi_cache_bypass`,
+  `fastcgi_no_cache`), réponse de Laravel avec une minute de cache navigateur.
+- **Durée** : celle de Laravel (`Cache-Control`) : un an pour la version actuelle, un jour pour une autre (page
+  ouverte avant un recalcul). Une erreur (404, 422, 429, 500) n'est pas gardée (`private` ou sans `max-age`).
+- **Requêtes conditionnelles** : PHP reçoit toujours une requête complète (`If-None-Match` et
+  `If-Modified-Since` retirés) ; nginx répond 304 lui-même d'après l'ETag gardé.
+- **`fastcgi_cache_lock`** : plusieurs visiteurs qui demandent la même tuile froide n'en font calculer qu'une.
+- **En-têtes** : `X-RateLimit-Limit` et `X-RateLimit-Remaining` retirés (ils seraient ceux d'un autre visiteur),
+  `X-Cache-Status` ajouté (`HIT`, `MISS`, `BYPASS`, `EXPIRED`, `STALE`, `UPDATING`). Une réponse avec `Set-Cookie`
+  n'est jamais gardée (règle de nginx) ; les routes de l'API n'en posent pas.
+- **Vider le cache** : inutile après un recalcul ou un déploiement, les adresses changent avec les données et avec le
+  format des tuiles (`MapTiles::FORMAT`, `TileFields::MAP_FORMAT`, qui entrent dans la version). Les anciennes
+  entrées sortent seules (`inactive`, `max_size`).
+
+Contrôle au déploiement : deux appels de la même adresse versionnée, le second doit répondre `X-Cache-Status: HIT`
+(une version quelconque suffit : elle est gardée un jour ; la version de la page, `eras[].tiles_version` des props de
+`/maps`, donne `max-age=31536000, immutable`). Sans `&v=`, `BYPASS` et `max-age=60`.
+
+```bash
+for i in 1 2; do curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' \
+  'https://vff-project.org/api/v1/eras/1930/tiles/5/16/11.mvt?fields=map&v=controle' | grep -iE 'cache-control|x-cache-status'; done
+```
 
 ### Pourquoi le snippet d'en-têtes est répété
 
@@ -275,6 +318,7 @@ Les chemins PHP-FPM et PMTiles n'ont pas pu être essayés sans serveur PHP : à
 ```bash
 curl -sI https://vff-project.org/build/assets/<un fichier>.js   # immutable + 5 en-têtes de sécurité
 curl -sI https://vff-project.org/sw.js                          # no-cache
+curl -sI -H 'Accept-Encoding: gzip' 'https://vff-project.org/api/v1/eras/2030/tiles/5/16/11.mvt?fields=map&v=x'   # X-Cache-Status MISS puis HIT, sans X-RateLimit-*
 curl -s -o /dev/null -w '%{http_code}\n' -r 0-16383 https://vff-project.org/basemap/<archive>.pmtiles   # 206
 curl -sI https://vff-project.org/up/details                     # 401 sans jeton
 curl -sI https://vff-project.org/media/commons/thumb/3/31/Parking_a%C3%A9rien_de_la_gare_st-Jean_%C3%A0_Bordeaux.jpg/500px-Parking_a%C3%A9rien_de_la_gare_st-Jean_%C3%A0_Bordeaux.jpg   # fichier cité : 200 image/jpeg, sandbox, sans Set-Cookie
