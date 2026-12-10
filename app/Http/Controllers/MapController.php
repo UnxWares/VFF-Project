@@ -48,9 +48,10 @@ class MapController extends Controller
      *
      * `tiles_version`, `stations_version` : version des données de l'ère (MapDataCache::eraVersions), écrite par
      * la carte dans l'adresse des tuiles (`?v=`) et du fichier des gares : une ère que rien n'a changé garde les
-     * mêmes adresses d'un jour à l'autre, et le navigateur ses tuiles.
+     * mêmes adresses d'un jour à l'autre, et le navigateur ses tuiles. `stackVersion` : celle des tuiles de toutes
+     * les ères empilées.
      *
-     * @return array{eras: Collection<int, array{year: int, label: string, is_current: bool, segment_count: int, has_data: bool, open_km: int|null, colorings: list<string>, tiles_version: string|null, stations_version: string|null}>, currentEraYear: int, dataVersion: string, schematic: bool}
+     * @return array{eras: Collection<int, array{year: int, label: string, is_current: bool, segment_count: int, has_data: bool, open_km: int|null, colorings: list<string>, tiles_version: string|null, stations_version: string|null}>, currentEraYear: int, dataVersion: string, stackVersion: string, schematic: bool}
      */
     private function mapProps(): array
     {
@@ -94,6 +95,7 @@ class MapController extends Controller
             'eras' => $eras,
             'currentEraYear' => $current['year'] ?? 2030,
             'dataVersion' => $dataVersion,
+            'stackVersion' => $this->mapData->stackVersion(),
             'schematic' => (bool) config('maps.schematic'),
         ];
     }

@@ -144,6 +144,15 @@ final class MapDataCache
         return $a === null || $b === null ? null : "{$a}.{$b}";
     }
 
+    /** Version des tuiles de toutes les ères empilées (vue « Toutes les époques ») : celle de toutes les ères. */
+    public function stackVersion(): string
+    {
+        $versions = $this->eraVersions();
+        ksort($versions);
+
+        return substr(md5(implode('|', array_map(fn (int $year, array $v): string => "{$year}:{$v['tiles']}", array_keys($versions), $versions))), 0, 16);
+    }
+
     /**
      * Versions d'une ère, relues si l'ère manque (créée depuis le dernier calcul) ; null si elle n'existe pas.
      *

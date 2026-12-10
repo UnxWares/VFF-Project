@@ -61,6 +61,7 @@
         eras: erasProp = null,
         currentEraYear = 2030,
         dataVersion = 'v0',
+        stackVersion = null,
         schematic = false,
     } = $props();
     // Vues du choix « Vue » ; la vue ferroviaire vient après celles de la carte.
@@ -812,6 +813,7 @@
                             zoom={mapStartZoom}
                             {dataVersion}
                             {eraVersions}
+                            {stackVersion}
                             {flyTarget}
                             {route}
                             {earlierRoute}

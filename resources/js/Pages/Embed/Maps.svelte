@@ -44,7 +44,12 @@
      */
 
     // Ères servies par MapController::embed (toutes les décennies 1830 → 2030).
-    let { eras: erasProp = null, currentEraYear = 2030, dataVersion = null } = $props();
+    let {
+        eras: erasProp = null,
+        currentEraYear = 2030,
+        dataVersion = null,
+        stackVersion = null,
+    } = $props();
     const ERAS = $derived(
         erasProp?.length ? erasProp.map((e) => e.year) : [1990, 2000, 2010, 2020, 2030],
     );
@@ -285,6 +290,7 @@
         {preloadEra}
         {dataVersion}
         {eraVersions}
+        {stackVersion}
         {center}
         {zoom}
         height="100%"

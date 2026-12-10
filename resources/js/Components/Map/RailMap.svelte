@@ -157,6 +157,8 @@
         // sur dataVersion pour les tracés, les gares et la comparaison. Une époque que rien n'a changé garde
         // ses adresses, donc les tuiles gardées par le navigateur.
         eraVersions = null,
+        // Version des données de toutes les époques (tuiles de la vue « Toutes les époques »), repli sur dataVersion.
+        stackVersion = null,
         // Callback appelé au clic sur une ligne. Si fourni, on N'affiche PAS la
         // popup par défaut (le parent gère le rendu via un drawer custom).
         onLineClick = null,
@@ -514,7 +516,8 @@
     }
 
     function stackTilesUrl() {
-        return `${window.location.origin}${TILES_BASE}/stacked/tiles/{z}/{x}/{y}.mvt${bustParam()}`;
+        const version = versionParam(stackVersion ?? dataVersion);
+        return `${window.location.origin}${TILES_BASE}/stacked/tiles/{z}/{x}/{y}.mvt${version}`;
     }
 
     function stationsUrlForEra(year) {

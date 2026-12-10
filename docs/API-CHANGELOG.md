@@ -17,6 +17,10 @@ versionné (`tests/Fixtures/api-contract.json`) et échoue si un champ, un param
   la version actuelle (celle que la carte du site lit dans les props `eras[].tiles_version` et `eras[].stations_version` de
   `/maps` ; pour la comparaison, les versions des deux ères dans l'ordre chronologique, jointes par un point) ; un jour pour une
   autre valeur de `v`, une minute sans `v`, comme avant. Aucun corps ne change.
+- Toutes les ères empilées (REST `GET /api/v1/eras/stacked/tiles/{z}/{x}/{y}.mvt`) : même cache que les tuiles d'une ère
+  (`ETag`, requête conditionnelle 304, corps compressé si le client accepte gzip, `Vary: Accept-Encoding`), sous la version
+  de toutes les ères (`stackVersion` des props de `/maps`) ; `Cache-Control` comme ci-dessus (une minute sans `v`, comme avant).
+  Jusqu'ici, la tuile était gardée dix minutes par le serveur, sans `ETag`. Aucun corps ne change.
 
 - Schéma des voies : `strip.speeds[].main_kmh`, vitesse maximale des seules voies principales de la section (`V1`, `V2`,
   voie unique), celle que montre la bande du schéma ; `null` quand aucune voie principale n'a de vitesse déclarée (la bande
