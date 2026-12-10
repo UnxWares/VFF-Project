@@ -47,7 +47,7 @@ final class MediaSubjectResolver
         return $loader->load($media)->then(
             fn (?Model $subject): ?Model => $subject !== null && $subject::class === $expected
                 // Événement sans source redistribuable : jamais servi hors du site.
-                && (! $subject instanceof LineEvent || app(RedistributableDates::class)->servesLineEvent($subject->source, $subject->source_url))
+                && (! $subject instanceof LineEvent || app(RedistributableDates::class)->servesLineEvent($subject->source, $subject->source_url, $subject->source_quote))
                 ? $subject : null,
         );
     }

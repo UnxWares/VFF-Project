@@ -167,7 +167,7 @@ class LineEventController extends Controller
     public function show(LineEvent $event): JsonResponse
     {
         // Événement sans source redistribuable : inconnu hors du site, comme un identifiant absent.
-        if (! app(RedistributableDates::class)->servesLineEvent($event->source, $event->source_url)) {
+        if (! app(RedistributableDates::class)->servesLineEvent($event->source, $event->source_url, $event->source_quote)) {
             throw (new ModelNotFoundException)->setModel(LineEvent::class, [$event->getKey()]);
         }
         $event->load('line:id,slug,code,name');

@@ -41,7 +41,7 @@ final class LineHistoryFacts
             ->join('lines', 'lines.id', '=', 'line_events.line_id')
             ->whereIn('line_events.line_id', $lineIds)
             ->whereIn('line_events.type', array_keys(self::KINDS))
-            ->whereRaw($this->nonCommercial->sqlKept('line_events', 'line_events.source', 'line_events.source_url'))
+            ->whereRaw($this->nonCommercial->sqlKept('line_events', 'line_events.source', 'line_events.source_url', 'line_events.source_quote'))
             ->orderBy('line_events.event_date')->orderBy('line_events.id')
             ->get(['line_events.line_id', 'line_events.type', 'line_events.event_date', 'line_events.source', 'line_events.source_url', 'line_events.section_from', 'line_events.section_to', 'line_events.section_pk_start_m', 'line_events.section_length_m', 'lines.length_official_m']);
 

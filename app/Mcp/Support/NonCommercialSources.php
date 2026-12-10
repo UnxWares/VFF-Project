@@ -21,18 +21,48 @@ final class NonCommercialSources
 
     public function __construct(private readonly SourceRights $rights) {}
 
-    /** Vrai si la donnée (table du registre, valeur de provenance, lien cité) vient d'une source non commerciale. */
-    public function excludes(string $table, ?string $source, ?string $url = null): bool
+    /**
+     * Vrai si la donnée (table du registre, valeur de provenance, lien cité) vient d'une source non commerciale.
+     * `$quote` : citation de la source d'un événement de ligne (`line_events.source_quote`) ; les étiquettes
+     * d'OpenHistoricalMap y portent `source:url=<lien>` quand le contributeur y a repris cette source.
+     */
+    public function excludes(string $table, ?string $source, ?string $url = null, ?string $quote = null): bool
     {
         return in_array($this->rights->providerFor($table, $source, $url), self::PROVIDERS, true)
-            || in_array($this->rights->providerForUrl($url), self::PROVIDERS, true);
+            || in_array($this->rights->providerForUrl($url), self::PROVIDERS, true)
+            || ($quote !== null && ($re = $this->quoteRegex()) !== null && preg_match('~'.$re.'~i', $quote) === 1);
+    }
+
+    /** @return list<string> domaines des fournisseurs non commerciaux, en minuscules, échappés pour une expression régulière */
+    private function domains(): array
+    {
+        $domains = [];
+        foreach (self::PROVIDERS as $key) {
+            foreach ($this->rights->provider($key)['domaines'] ?? [] as $domain) {
+                $domains[] = preg_quote(strtolower((string) $domain), null);
+            }
+        }
+
+        return $domains;
+    }
+
+    /**
+     * Expression régulière (commune à PHP et à PostgreSQL, insensible à la casse) d'un `source:url=` d'une citation qui
+     * pointe vers un domaine non commercial ; vide s'il n'y en a pas.
+     */
+    private function quoteRegex(): ?string
+    {
+        $domains = $this->domains();
+
+        return $domains === [] ? null : 'source:url\s*=\s*https?://([^/[:space:]]*\.)?('.implode('|', $domains).')(:[0-9]+)?([/[:space:],;]|$)';
     }
 
     /**
      * Condition SQL (PostgreSQL) « la ligne ne vient pas d'une source non commerciale » : ni une valeur de
-     * provenance de ces fournisseurs, ni un lien vers l'un de leurs domaines. Valeurs échappées.
+     * provenance de ces fournisseurs, ni un lien vers l'un de leurs domaines, ni (`$quoteColumn`, événements de ligne)
+     * une citation dont un `source:url=` y pointe. Valeurs échappées.
      */
-    public function sqlKept(string $table, string $column = 'source', ?string $urlColumn = 'source_url'): string
+    public function sqlKept(string $table, string $column = 'source', ?string $urlColumn = 'source_url', ?string $quoteColumn = null): string
     {
         $quote = fn (string $v): string => "'".str_replace("'", "''", $v)."'";
         $values = [];
@@ -41,18 +71,17 @@ final class NonCommercialSources
                 $values[] = (string) $value;
             }
         }
-        $domains = [];
-        foreach (self::PROVIDERS as $key) {
-            foreach ($this->rights->provider($key)['domaines'] ?? [] as $domain) {
-                $domains[] = preg_quote(strtolower((string) $domain), null);
-            }
-        }
+        $domains = $this->domains();
         $parts = [];
         if ($values !== []) {
             $parts[] = "COALESCE({$column}, '') NOT IN (".implode(', ', array_map($quote, $values)).')';
         }
         if ($urlColumn !== null && $domains !== []) {
             $parts[] = "COALESCE({$urlColumn}, '') !~* ".$quote('^https?://([^/]*\.)?('.implode('|', $domains).')(:[0-9]+)?(/|$)');
+        }
+
+        if ($quoteColumn !== null && ($re = $this->quoteRegex()) !== null) {
+            $parts[] = "COALESCE({$quoteColumn}, '') !~* ".$quote($re);
         }
 
         return $parts === [] ? 'TRUE' : '('.implode(' AND ', $parts).')';
@@ -68,6 +97,6 @@ final class NonCommercialSources
         return '('.$this->sqlKept('station_events', "{$table}.source", "{$table}.source_url")
             ." AND NOT ({$table}.source = 'inferred:line_event' AND EXISTS (SELECT 1 FROM line_events nc_le"
             ." WHERE nc_le.id = (substring({$table}.source_ref from '^line_event:([0-9]+)\$'))::bigint"
-            .' AND NOT '.$this->sqlKept('line_events', 'nc_le.source', 'nc_le.source_url').')))';
+            .' AND NOT '.$this->sqlKept('line_events', 'nc_le.source', 'nc_le.source_url', 'nc_le.source_quote').')))';
     }
 }

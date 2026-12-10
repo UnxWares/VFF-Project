@@ -39,13 +39,13 @@ final class RedistributableDates
     /** Condition SQL « cet événement de ligne (alias) est servi hors du site ». */
     public function lineEventKept(string $alias = 'line_events'): string
     {
-        return $this->nonCommercial->sqlKept('line_events', "{$alias}.source", "{$alias}.source_url");
+        return $this->nonCommercial->sqlKept('line_events', "{$alias}.source", "{$alias}.source_url", "{$alias}.source_quote");
     }
 
     /** Vrai si cet événement de ligne est servi hors du site. */
-    public function servesLineEvent(?string $source, ?string $url): bool
+    public function servesLineEvent(?string $source, ?string $url, ?string $quote = null): bool
     {
-        return ! $this->nonCommercial->excludes('line_events', $source, $url);
+        return ! $this->nonCommercial->excludes('line_events', $source, $url, $quote);
     }
 
     /**
@@ -267,7 +267,7 @@ final class RedistributableDates
         foreach ($available as $id => $counts) {
             $ids = $counts['event_ids'] === [] ? [$id] : $counts['event_ids'];
             $kept = array_values(array_filter($ids,
-                fn (int $m): bool => ($e = $events->get($m)) instanceof LineEvent && $this->servesLineEvent($e->source, $e->source_url)));
+                fn (int $m): bool => ($e = $events->get($m)) instanceof LineEvent && $this->servesLineEvent($e->source, $e->source_url, $e->source_quote)));
             $event = $kept === [] ? null : $events->get(in_array($id, $kept, true) ? $id : $kept[0]);
             if ($event instanceof LineEvent) {
                 // Rien d'écarté : la liste telle qu'EventStories la donne.
@@ -316,9 +316,9 @@ final class RedistributableDates
      */
     public function storySourceIds(array $story): array
     {
-        $members = LineEvent::query()->whereIn('id', array_column($story['sources'], 'id'))->get(['id', 'source', 'source_url'])->keyBy('id');
+        $members = LineEvent::query()->whereIn('id', array_column($story['sources'], 'id'))->get(['id', 'source', 'source_url', 'source_quote'])->keyBy('id');
 
         return array_values(array_map('intval', array_filter(array_column($story['sources'], 'id'),
-            fn (mixed $id): bool => ($m = $members->get($id)) instanceof LineEvent && $this->servesLineEvent($m->source, $m->source_url))));
+            fn (mixed $id): bool => ($m = $members->get($id)) instanceof LineEvent && $this->servesLineEvent($m->source, $m->source_url, $m->source_quote))));
     }
 }

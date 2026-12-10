@@ -48,7 +48,7 @@ final class ServedLineDates
         }
         $rows = DB::table('line_events')->join('lines', 'lines.id', '=', 'line_events.line_id')
             ->whereIn('lines.slug', $slugs)->whereIn('line_events.type', array_keys($kindOf))->whereNotNull('line_events.event_date')
-            ->whereRaw($this->nonCommercial->sqlKept('line_events', 'line_events.source', 'line_events.source_url'))
+            ->whereRaw($this->nonCommercial->sqlKept('line_events', 'line_events.source', 'line_events.source_url', 'line_events.source_quote'))
             ->orderBy('line_events.event_date')->orderBy('line_events.id')
             ->get(['lines.slug', 'line_events.type', 'line_events.event_date', 'line_events.date_precision']);
         foreach ($rows as $r) {

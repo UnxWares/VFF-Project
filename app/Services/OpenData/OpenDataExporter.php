@@ -3,6 +3,7 @@
 namespace App\Services\OpenData;
 
 use App\Enums\AccidentKind;
+use App\Mcp\Support\NonCommercialSources;
 use App\Models\Era;
 use App\Services\StationTimeline;
 use App\Support\RedistributableDates;
@@ -311,12 +312,13 @@ final class OpenDataExporter
             ->whereIn('type', [...self::OPENING_TYPES, ...self::CLOSURE_TYPES])
             ->when($lineIds !== null, fn ($q) => $q->whereIn('line_id', $lineIds ?? []))
             ->orderBy('line_id')->orderBy('event_date')->orderBy('id')
-            ->get(['line_id', 'type', 'event_date', 'date_precision', 'source', 'source_url']);
+            ->get(['line_id', 'type', 'event_date', 'date_precision', 'source', 'source_url', 'source_quote']);
 
         $out = [];
         foreach ($rows as $r) {
             $provider = $this->rights->provider('line_events', $r->source, $r->source_url);
-            if (! $this->rights->allows($provider)) {
+            // Un fait d'OpenHistoricalMap qui cite la source non commerciale (`source:url=` de sa citation) n'entre pas.
+            if (! $this->rights->allows($provider) || app(NonCommercialSources::class)->excludes('line_events', $r->source, $r->source_url, $r->source_quote)) {
                 continue;
             }
             $lineId = (int) $r->line_id;
@@ -636,10 +638,14 @@ final class OpenDataExporter
             ->orderBy('e.line_id')->orderByRaw('e.event_date NULLS LAST')->orderBy('e.id')
             ->select(['e.id', 'e.line_id', 'l.slug', 'l.code', 'e.type', 'e.event_date', 'e.date_precision', 'e.section_from',
                 'e.section_to', 'e.section_pk_start_m', 'e.section_pk_end_m', 'e.confidence', 'e.reuse', 'e.heritage_kind',
-                'e.source', 'e.source_url']);
+                'e.source', 'e.source_url', 'e.source_quote']);
         foreach ($query->cursor() as $e) {
             $provider = $this->rights->provider('line_events', $e->source, $e->source_url);
-            if (($refusal = $this->rights->refusal($provider)) !== null) {
+            $refusal = $this->rights->refusal($provider);
+            if ($refusal === null && app(NonCommercialSources::class)->excludes('line_events', $e->source, $e->source_url, $e->source_quote)) {
+                $refusal = OpenDataRights::NON_COMMERCIAL;
+            }
+            if ($refusal !== null) {
                 $ledger->withhold('events', $refusal);
 
                 continue;

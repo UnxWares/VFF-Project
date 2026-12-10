@@ -196,7 +196,7 @@ class LineStoryController extends Controller
         // Un événement sans source redistribuable n'est pas trouvé par son identifiant hors du site (comme
         // GET /api/v1/events/{event}) ; dans l'histoire, ses pareils sont retirés de `sources` et l'événement de
         // l'histoire devient la première source servie (RedistributableDates::story).
-        if ($model !== null && ! $this->rule->servesLineEvent($model->source, $model->source_url)) {
+        if ($model !== null && ! $this->rule->servesLineEvent($model->source, $model->source_url, $model->source_quote)) {
             $model = null;
         }
         $story = $model === null ? null : $this->stories->story($line, $model, true);

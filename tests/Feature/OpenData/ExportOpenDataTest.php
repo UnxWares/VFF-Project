@@ -204,6 +204,21 @@ class ExportOpenDataTest extends TestCase
         $this->assertSame(['BB 9999', 'wikidata'], [$materials[0]['name'], $materials[0]['sources']]);
     }
 
+    /** Un fait d'OpenHistoricalMap qui cite la source non commerciale (`source:url=` de sa citation) n'entre pas. */
+    public function test_an_ohm_event_quoting_the_non_commercial_source_is_withheld(): void
+    {
+        $row = ['line_id' => $this->rfn->id, 'type' => 'opening', 'date_precision' => 'day', 'description' => 'x', 'source' => 'ohm',
+            'source_url' => 'https://www.openhistoricalmap.org/way/1', 'created_at' => now(), 'updated_at' => now()];
+        DB::table('line_events')->insert([
+            $row + ['event_date' => '1801-02-03', 'source_quote' => 'way 1 : source:url=http://archeoferroviaire.free.fr/v31/spip.php?article7'],
+            $row + ['event_date' => '1802-02-03', 'source_quote' => 'way 2 : source:url=https://fr.wikipedia.org/wiki/X'],
+        ]);
+        $this->export();
+        $dates = array_column($this->csv('evenements/evenements.csv'), 'event_date');
+        $this->assertContains('1802-02-03', $dates);
+        $this->assertNotContains('1801-02-03', $dates);
+    }
+
     /**
      * Garde-fou : toute valeur de provenance d'un fichier publié (colonnes *_source, sources, et propriétés
      * GeoJSON) doit désigner un fournisseur autorisé par le registre des droits. Ce test échoue dès qu'une

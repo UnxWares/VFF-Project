@@ -292,6 +292,9 @@ Renvoie `line`, `period`, `total` (nombre trouvé) et `events` : `id`, `date`, `
 `type`, `label`, `section` (« De - À » si l'événement ne touche qu'une portion), `text`,
 `text_lang`, `source`, `source_url`, `provider`.
 
+Un événement d'OpenHistoricalMap dont la citation reprend la source non commerciale par `source:url=` n'est jamais renvoyé
+(comme les faits de cette source) ; ni ici ni dans les dates servies par les autres outils.
+
 `opening`, `closure`, `reopening` concernent tous les trafics ; les variantes `_passenger` et
 `_freight` un seul service (une ligne fermée aux voyageurs mais ouverte au fret devient une ligne
 fret). `declassification` est un retrait juridique, sans preuve de dépose ; `dismantling` la dépose

@@ -171,7 +171,7 @@ final class ServedEventDates
     /** Condition « événement servi » sur l'alias c. */
     private function kept(): string
     {
-        return $this->nonCommercial->sqlKept('line_events', 'c.source', 'c.source_url');
+        return $this->nonCommercial->sqlKept('line_events', 'c.source', 'c.source_url', 'c.source_quote');
     }
 
     private function wholeLine(): string
@@ -192,8 +192,8 @@ final class ServedEventDates
         if ($missing !== []) {
             $this->seen += array_fill_keys($missing, null);
             foreach (DB::table('line_events')->whereIn('id', $missing)
-                ->get(['id', 'line_id', 'type', 'event_date', 'date_precision', 'source', 'source_url']) as $e) {
-                if ($this->nonCommercial->excludes('line_events', $e->source, $e->source_url)) {
+                ->get(['id', 'line_id', 'type', 'event_date', 'date_precision', 'source', 'source_url', 'source_quote']) as $e) {
+                if ($this->nonCommercial->excludes('line_events', $e->source, $e->source_url, $e->source_quote)) {
                     $this->seen[(int) $e->id] = $e;
                 }
             }

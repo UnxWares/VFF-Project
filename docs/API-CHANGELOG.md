@@ -14,6 +14,15 @@ versionné (`tests/Fixtures/api-contract.json`) et échoue si un champ, un param
   retombe alors sur `kmh`). `kmh` ne change pas (plus forte vitesse de toutes les voies de la section). Paris-Austerlitz :
   `kmh` 90 (voies MVI, ST, V2TER), `main_kmh` 30 (V1, V2). GraphQL `TrackLayoutSpeed.main_kmh` ; MCP `line_track_layout`.
 
+### Corrections
+
+- Événements de lignes (REST `GET /api/v1/events`, `GET /api/v1/events/{event}`, `GET /api/v1/lines/{line}/stories/{event}`,
+  GraphQL `lineEvents` et `LineEvent`, MCP `line_events` et les dates servies, jeux de données ouvertes) : un fait
+  d'OpenHistoricalMap dont la citation (`source_quote`, étiquettes de l'objet) reprend la source non commerciale par
+  `source:url=` n'est plus servi, comme un fait tiré de cette source elle-même (249 événements sur 87 lignes). Aucun champ ne change ;
+  la fiche par identifiant et l'histoire de ces événements répondent 404. Le crédit de la source (`/api/v1/sources`,
+  `archeo_url` de la fiche ligne) et le nom principal des lignes restent servis.
+
 ## 25/11/2026
 
 ### Ajouts
