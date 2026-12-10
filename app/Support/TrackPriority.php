@@ -89,6 +89,13 @@ final class TrackPriority
      * ligne plus active, à ne pas dessiner). Sans entrée valide dans
      * line_segment_covers (jamais calculée, ou caduque : la portion ou une
      * recouvrante a changé d'état ou a été régénérée), la portion sort entière.
+     *
+     * `OFFSET 0` : sans lui, PostgreSQL remonte la sous-requête en jointure et lit TOUTE la table des
+     * recouvrements (51 000 lignes, 80 Mo, toutes ères confondues) pour chaque tuile, au lieu de chercher
+     * dans sa clé primaire les seules portions de la tuile. Mesuré le 10/12/2026 sur la base complète :
+     * 10 000 pages lues de moins pour toute tuile, de 15 000 à 4 900 lectures et de 230 à 130 ms pour la
+     * tuile 7/64/44 de 2030, de 55 à 37 ms pour la tuile 8/131/89 de 1930, de 1,5 à 0,7 s pour la tuile
+     * 5/16/11 de 1930. `segment_id` est la clé : au plus une ligne, le résultat ne change pas.
      */
     public static function partsJoinSql(string $ls = 'ls'): string
     {
@@ -101,6 +108,7 @@ final class TrackPriority
                 WHERE c.segment_id = {$ls}.id
                   AND c.signature = (SELECT md5(string_agg({$state}, ',' ORDER BY x.id))
                                      FROM line_segments x WHERE x.id = ANY (c.covering_ids || {$ls}.id))
+                OFFSET 0
             ) cov ON TRUE
             CROSS JOIN LATERAL (
                 SELECT {$ls}.geom AS g, false AS covered WHERE cov.covered_geom IS NULL
