@@ -127,6 +127,14 @@ class ScheduleTest extends TestCase
         Exceptions::assertNothingReported();
     }
 
+    public function test_heartbeat_age_reads_the_numeric_string_that_valkey_returns(): void
+    {
+        $this->travelTo('2026-11-22 10:00:00');
+        Cache::forever(SchedulerStatus::BEAT_KEY, (string) now()->subMinutes(3)->getTimestamp());
+
+        $this->assertSame(3, SchedulerStatus::beatAgeMinutes());
+    }
+
     public function test_heartbeat_age_and_refresh_lag(): void
     {
         $this->travelTo('2026-11-22 10:00:00');

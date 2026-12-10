@@ -56,7 +56,11 @@ GRANT pg_read_all_data TO vff_backup;
 `CREATEDB` ne sert qu'à l'essai de restauration. PostGIS n'est pas une extension « de confiance » : `vff_backup`
 ne peut pas la créer. Les extensions de la base sont donc créées par `postgres` dans `template1`, d'où l'essai tire
 ses bases neuves (étape 3 de `docs/MISE-EN-PRODUCTION.md`, faite par le script), et l'essai restaure avec
-`--no-comments` (le commentaire d'une extension n'est modifiable que par son propriétaire). Les binaires `pg_dump` et `pg_restore` doivent être de version supérieure ou
+`--no-comments` (le commentaire d'une extension n'est modifiable que par son propriétaire). Les tables des
+extensions de `template1` (`spatial_ref_sys` de PostGIS, schémas `topology` et `tiger`) appartiennent à `postgres`
+et le dump contient leur `COPY`, même vide : le script de l'étape 3 donne donc à `vff_backup` le droit d'y écrire
+(dans `template1` seulement, la base de production n'est pas touchée), sans quoi `pg_restore` s'arrête sur
+« permission denied for table spatial_ref_sys ». Les binaires `pg_dump` et `pg_restore` doivent être de version supérieure ou
 égale à celle du serveur (PostgreSQL 18 aujourd'hui) : `PG_BIN_DIR` désigne le bon dossier.
 
 ## 3. Envoi chiffré hors site : restic vers Infomaniak Swiss Backup (décidé le 23/11/2026)

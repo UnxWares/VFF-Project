@@ -158,6 +158,9 @@ unite_active() {
     if systemctl is-active --quiet "$1" 2>/dev/null; then ok "unité $1 active"; return 0; fi
     if appliquer; then
         systemctl enable --now "$1"
+        # Type=simple : systemctl rend la main dès le fork ; un échec au lancement (compte, droits, chemin) ne se
+        # voit qu'un instant plus tard. Deux secondes de patience, sans quoi l'étape annonce un démarrage qui échoue.
+        sleep 2
         systemctl is-active --quiet "$1" || die "$1 ne démarre pas : journalctl -u $1 -n 50"
         fait "unité $1 activée et démarrée"
     else
@@ -201,7 +204,7 @@ etape_prerequis() {
             php -m | grep -qix -- "$e" || absents+=("$e")
         done
         if [ "${#absents[@]}" -eq 0 ]; then ok "extensions PHP présentes"; else
-            manque "extensions PHP absentes : ${absents[*]}" "apt install php$PHP_VERSION-{pgsql,intl,zip,bcmath,gd,mbstring,xml,curl,redis,opcache}"
+            manque "extensions PHP absentes : ${absents[*]}" "apt install php$PHP_VERSION-{pgsql,intl,zip,bcmath,gd,mbstring,xml,curl,redis} (OPcache est dans php$PHP_VERSION-common)"
         fi
     fi
     if a node; then
@@ -318,6 +321,21 @@ etape_postgresql() {
     else
         manque "vff_backup sans pg_read_all_data" "sudo -u postgres psql -c 'grant pg_read_all_data to vff_backup'"
     fi
+    # Essai de restauration : les tables des extensions de template1 (spatial_ref_sys de PostGIS, schémas topology et
+    # tiger) appartiennent à postgres, et le dump contient leur COPY (même vide) : sans droit d'écriture,
+    # pg_restore sous vff_backup s'arrête sur « permission denied for table spatial_ref_sys ». Les droits de
+    # template1 sont copiés dans chaque base neuve de l'essai ; la base de production n'est pas touchée.
+    local schema sans_droit
+    for schema in public topology tiger; do
+        [ "$(psql_admin -d template1 -c "select count(*) from pg_namespace where nspname = '$schema'")" = 1 ] || continue
+        sans_droit="$(psql_admin -d template1 -c "select count(*) from pg_tables where schemaname = '$schema' and not has_table_privilege('vff_backup', format('%I.%I', schemaname, tablename), 'INSERT')")"
+        if [ "$sans_droit" = 0 ]; then ok "vff_backup écrit dans les tables de template1.$schema (essai de restauration)"; elif appliquer; then
+            psql_admin -d template1 -c "grant usage on schema $schema to vff_backup; grant select, insert, update, delete on all tables in schema $schema to vff_backup; grant usage, select on all sequences in schema $schema to vff_backup"
+            fait "droits de vff_backup sur les tables de template1.$schema"
+        else
+            manque "vff_backup sans droit d'écriture sur $sans_droit table(s) de template1.$schema" "--appliquer --etape postgresql"
+        fi
+    done
     ecoute_locale 5432 PostgreSQL
 }
 
@@ -325,6 +343,12 @@ etape_postgresql() {
 ecoute_locale() {
     local port="${1:?}" nom="${2:?}" lignes
     lignes="$(ss -Hltn "sport = :$port" 2>/dev/null | awk '{print $4}' || true)"
+    # Un service qui vient d'être démarré met un instant à ouvrir son port (Reverb : plusieurs secondes).
+    local essai=0
+    while [ -z "$lignes" ] && appliquer && [ "$essai" -lt 15 ]; do
+        sleep 1; essai=$((essai + 1))
+        lignes="$(ss -Hltn "sport = :$port" 2>/dev/null | awk '{print $4}' || true)"
+    done
     if [ -z "$lignes" ]; then manque "$nom n'écoute pas sur le port $port" ""; return 0; fi
     if printf '%s\n' "$lignes" | grep -vqE '^(127\.0\.0\.1|\[::1\]):'; then
         manque "$nom écoute hors de la boucle locale sur $port : $(printf '%s ' "$lignes")" "listen_addresses / bind = localhost"
@@ -393,7 +417,8 @@ etape_valkey() {
 etape_application() {
     exiger_root || true
     [ -d "$VFF_DIR" ] || { manque "$VFF_DIR absent" "sudo -u $VFF_DEPLOY_USER git clone https://github.com/UnxWares/VFF-Project.git $VFF_DIR"; return 0; }
-    if git -C "$VFF_DIR" rev-parse --git-dir >/dev/null 2>&1; then ok "$VFF_DIR est un dépôt git ($(git -C "$VFF_DIR" rev-parse --short HEAD))"; else manque "$VFF_DIR n'est pas un dépôt git" ""; fi
+    # root lit un dépôt qui appartient à vffdeploy : sans safe.directory, git refuse (« dubious ownership »), même par sudo.
+    if git -c safe.directory="$VFF_DIR" -C "$VFF_DIR" rev-parse --git-dir >/dev/null 2>&1; then ok "$VFF_DIR est un dépôt git ($(git -c safe.directory="$VFF_DIR" -C "$VFF_DIR" rev-parse --short HEAD))"; else manque "$VFF_DIR n'est pas un dépôt git" ""; fi
     local proprio
     proprio="$(stat -c %U "$VFF_DIR")"
     if [ "$proprio" = "$VFF_DEPLOY_USER" ]; then ok "code à $VFF_DEPLOY_USER"; else manque "$VFF_DIR appartient à $proprio, attendu $VFF_DEPLOY_USER (le compte vff ne doit pas pouvoir changer le code)" "sudo chown $VFF_DEPLOY_USER:vff $VFF_DIR"; fi
@@ -521,6 +546,9 @@ etape_php_fpm() {
         systemctl reload-or-restart "php$PHP_VERSION-fpm.service"
     fi
     unite_active "php$PHP_VERSION-fpm.service"
+    # Le rechargement rend la main avant que le nouveau pool ait créé sa socket : attendre jusqu'à 15 s.
+    local essai=0
+    while [ ! -S "/run/php/php$PHP_VERSION-fpm-vff.sock" ] && appliquer && [ "$essai" -lt 15 ]; do sleep 1; essai=$((essai + 1)); done
     [ -S "/run/php/php$PHP_VERSION-fpm-vff.sock" ] && ok "socket /run/php/php$PHP_VERSION-fpm-vff.sock" || manque "socket PHP-FPM de VFF absent" "sudo systemctl reload php$PHP_VERSION-fpm"
 }
 

@@ -22,7 +22,7 @@ Elle n'est déployée par personne : c'est un modèle, posé sur le serveur par 
 
 Installation : `vff-project.org.conf` dans `/etc/nginx/conf.d/`, `snippets/` dans `/etc/nginx/snippets/`,
 puis `nginx -t` et rechargement. Le fichier contient des directives du contexte `http` (`map`,
-`log_format`, `limit_req_zone`, `gzip`) : le placer dans `conf.d/` (inclus dans `http`), pas dans un bloc
+`log_format`, `limit_req_zone`, `gzip_*`) : le placer dans `conf.d/` (inclus dans `http`), pas dans un bloc
 `server`. Le dossier `/etc/nginx/vff-optional/` doit exister (vide ou non), le site en inclut les `*.conf`.
 
 ## Ce qu'il faut adapter
@@ -68,7 +68,9 @@ puis `nginx -t` et rechargement. Le fichier contient des directives du contexte 
   interne vers `index.php`. Les erreurs de nginx restent dans `vff-error.log`.
 - **`limit_req_zone vff_basemap`** : 10 requêtes par seconde et par adresse pour l'archive, filet de sécurité
   devant PHP (les 600 par minute de `VFF_BASEMAP_REQUESTS_PER_MINUTE`).
-- **gzip** : texte, JSON, JavaScript, SVG, tuiles vectorielles et glyphes. Pas pour l'archive PMTiles ni les
+- **gzip** : `gzip on;` et `server_tokens off;` sont dans les blocs `server`, pas dans `http` : le `nginx.conf` de
+  Debian les pose déjà dans `http`, et nginx refuse la même directive deux fois dans un contexte (essai du
+  jour J : « "gzip" directive is duplicate »). Compressé : texte, JSON, JavaScript, SVG, tuiles vectorielles et glyphes. Pas pour l'archive PMTiles ni les
   images, déjà compressées. **Brotli** : l'image officielle nginx n'a pas le module ; voir
   `optional/brotli.conf.example` (modules à charger dans `nginx.conf`, fichier à copier dans
   `/etc/nginx/vff-optional/`). Sans lui, gzip seul suffit.
