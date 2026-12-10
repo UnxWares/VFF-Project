@@ -59,6 +59,14 @@ final class EraGraphBuilder
 
     private const OPEN_STATUSES = "('active', 'tourist', 'no_commercial')";
 
+    /**
+     * Tracé d'une arête de gare à gare : ses morceaux (alias p, rang u.ord) fusionnés. Un morceau sans longueur (ses deux
+     * bouts recollés au même point sur deux gares confondues, Paris-Nord et Paris-Nord-Surface) n'y entre pas ; sans
+     * aucun morceau dessiné, l'arête n'a pas de tracé (NULL), comme quand ses morceaux n'en ont pas. Sans ce filtre, la
+     * fusion rendait une collection vide, refusée par la colonne : toute l'ère échouait (2030, copie de vff, 10/12/2026).
+     */
+    public const STATION_EDGE_GEOM_SQL = 'ST_Multi(ST_LineMerge(ST_Collect(p.geom ORDER BY u.ord) FILTER (WHERE ST_Length(p.geom) > 0)))';
+
     /** @var array<string, float> */
     private array $params;
 
@@ -433,13 +441,14 @@ final class EraGraphBuilder
                 FROM g_piece
                 SQL, [$eraId]);
 
-            $stationEdges = DB::affectingStatement(<<<'SQL'
+            $geom = self::STATION_EDGE_GEOM_SQL;
+            $stationEdges = DB::affectingStatement(<<<SQL
                 INSERT INTO station_edges (era_id, from_station_id, to_station_id, line_id, length_m, skipped_count,
                                            non_passenger_m, heritage_m, gap_joins, line_ids, line_lengths, gauges, geom,
                                            created_at, updated_at)
                 SELECT ?, e.from_id, e.to_id, e.line_id, e.length_m, e.skipped, e.non_passenger_m, e.heritage_m, e.gaps,
                        e.line_ids, e.line_lengths, e.gauges,
-                       (SELECT ST_Multi(ST_LineMerge(ST_Collect(p.geom ORDER BY u.ord)))
+                       (SELECT {$geom}
                         FROM unnest(e.piece_ids) WITH ORDINALITY AS u(pid, ord)
                         JOIN g_piece p ON p.id = u.pid),
                        now(), now()
