@@ -459,6 +459,37 @@ class BuildEraSegmentsTest extends TestCase
         $this->assertSame([], $this->km($other, 1960), 'ligne non demandée : intacte');
     }
 
+    public function test_sncf_closure_beats_an_ign_track_in_service_today_unless_the_line_was_sold(): void
+    {
+        // 085000 et autres (troncons-surs.md) : SNCF Réseau « Neutralisée », BD TOPO « En service ».
+        // SNCF Réseau est l'exploitant : hors service en 2030. Une voie vendue (RER A à la RATP) que
+        // l'IGN voit en service reste en service ; la chronologie des ères passées ne change pas.
+        $neutralised = $this->line('Ligne de Juliett à Kilo', ['code' => '996000']);
+        $sold = $this->line('Ligne de Lima à Mike', ['code' => '995000']);
+        // Train touristique dont la portion n'est pas localisée (676000, train du pays Cathare) : sa règle reste.
+        $tourist = $this->line('Ligne de Mike à Oscar', ['code' => '993000']);
+        // Train touristique localisé sur une moitié : sa portion reste patrimoniale, l'autre suit SNCF Réseau.
+        $placed = $this->line('Ligne de Papa à Romeo', ['code' => '992000']);
+        $this->event($placed, 'heritage_start', '1992-01-01', section: [2.00, 2.10], source: 'heritage', heritage: 'tourist_train');
+        foreach ([[$neutralised, 'Neutralisée'], [$sold, 'Déclassée vendue'], [$tourist, 'Neutralisée'], [$placed, 'Neutralisée']] as [$line, $libelle]) {
+            $this->event($line, 'opening', '1900-01-01');
+            $this->sncf($line, $libelle);
+            $this->ignInService($line);
+        }
+        DB::table('line_events')->insert(['line_id' => $tourist->id, 'type' => 'heritage_start', 'event_date' => '1992-01-01', 'description' => 'train touristique',
+            'source' => 'heritage', 'heritage_kind' => 'tourist_train', 'section_resolution' => 'unresolved', 'section_from' => 'Mike', 'section_to' => 'Nulle part',
+            'created_at' => now(), 'updated_at' => now()]);
+
+        $this->build();
+
+        $this->assertSame(['abandoned/unknown'], array_keys($this->km($neutralised, 2030)));
+        $this->assertSame(['in_service/mixed'], array_keys($this->km($neutralised, 2020)), 'ère passée : la chronologie');
+        $this->assertSame(['in_service/mixed'], array_keys($this->km($sold, 2030)));
+        $this->assertSame(['in_service/mixed'], array_keys($this->km($tourist, 2030)));
+        $this->assertEqualsWithDelta(7.6, $this->km($placed, 2030)['abandoned/unknown'] ?? 0.0, 0.3, 'hors de la portion du train touristique');
+        $this->assertEqualsWithDelta(15.2, array_sum($this->km($placed, 2030)), 0.3);
+    }
+
     // ─── Fabrique ────────────────────────────────────────────────────────
 
     /**
@@ -524,6 +555,23 @@ class BuildEraSegmentsTest extends TestCase
     {
         DB::table('present_states')->insert(['source' => $source, 'source_ref' => "{$source}-{$line->id}-{$state}", 'state' => $state,
             'geom' => DB::raw($this->multi(2.00, 2.20, $line->getAttribute('ref_lat') + $offsetDeg)), 'created_at' => now(), 'updated_at' => now()]);
+    }
+
+    /** Statut SNCF Réseau du tronçon (formes des lignes) sur tout le tracé de la ligne. */
+    private function sncf(Line $line, string $libelle): void
+    {
+        $lat = $line->getAttribute('ref_lat');
+        DB::table('sncf_line_geometries')->insert(['code_ligne' => $line->code, 'libelle' => $libelle, 'pk_debut_m' => 0, 'pk_fin_m' => 15200,
+            'geom' => DB::raw(sprintf("ST_GeomFromText('LINESTRING(2.0 %F, 2.2 %F)', 4326)", $lat, $lat)), 'created_at' => now(), 'updated_at' => now()]);
+    }
+
+    /** Voie BD TOPO « En service » sur tout le tracé de la ligne (axe est-ouest, ou nord-sud à la longitude $lon). */
+    private function ignInService(Line $line, ?float $lon = null, ?float $lat1 = null, ?float $lat2 = null): void
+    {
+        $lat = $line->getAttribute('ref_lat');
+        $wkt = $lon === null ? sprintf('LINESTRING(2.0 %F, 2.2 %F)', $lat, $lat) : sprintf('LINESTRING(%F %F, %F %F)', $lon, $lat1, $lon, $lat2);
+        DB::table('source_traces')->insert(['source' => 'bdtopo', 'source_ref' => "bdtopo-{$line->id}", 'layer' => 'Voie ferrée principale',
+            'properties' => json_encode(['etat_de_l_objet' => 'En service']), 'seen_at' => now(), 'geom' => DB::raw("ST_GeomFromText('{$wkt}', 4326)")]);
     }
 
     private function multi(float $lon1, float $lon2, float $lat): string

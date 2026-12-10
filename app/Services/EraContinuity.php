@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Enums\SegmentStatus;
+
 /**
  * Continuité des portions d'une ligne le long de son tracé, d'une ère à l'autre
  * (cf. vff:build-era-segments). Calculs purs, sans base de données.
@@ -299,6 +301,27 @@ class EraContinuity
         }
 
         return $best;
+    }
+
+    /**
+     * Ère courante : un tronçon que SNCF Réseau ne dit plus exploité (neutralisé, fermé, déclassé
+     * non vendu, retranché…) est hors service même si la BD TOPO de l'IGN y voit une voie
+     * « En service » : SNCF Réseau est l'exploitant, la BD TOPO décrit la voie posée (décision du
+     * 10/12/2026, troncons-surs.md). Exceptions, où l'IGN qui voit la voie en service dit vrai : une
+     * voie passée à un autre gestionnaire (« Déclassée vendue », ex. RER A et B à la RATP ;
+     * « Transférée en voie de service »), et une ligne où roule un train touristique dont la portion
+     * n'est pas localisée ($touristTrain : les trains touristiques gardent leur règle ; localisé, il
+     * la garde par l'état patrimonial de sa portion, que le statut SNCF ne remplace jamais).
+     */
+    public static function sncfClosesToday(string $libelle, bool $ignInService, bool $touristTrain = false): bool
+    {
+        if (SegmentStatus::fromSncfLibelle($libelle)->isActive()) {
+            return false;
+        }
+        $s = mb_strtolower($libelle);
+        $handedOver = (str_contains($s, 'vendue') && ! str_contains($s, 'non vendue')) || str_contains($s, 'transf');
+
+        return ! ($ignInService && ($handedOver || $touristTrain));
     }
 
     /**

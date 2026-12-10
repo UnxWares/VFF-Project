@@ -124,6 +124,9 @@ class BuildEraSegments extends Command
     /** Ouverture déduite des lignes reliées, pour la ligne en cours (cf. junctionOpening). */
     private ?string $junctionOpening = null;
 
+    /** Un train touristique roule aujourd'hui sur la ligne en cours sans portion localisée (cf. lineEvents, EraContinuity::sncfClosesToday). */
+    private bool $touristTrain = false;
+
     public function handle(): int
     {
         // Les états sont calculés sur TOUTES les ères (le lissage compare les portions sur
@@ -409,6 +412,7 @@ class BuildEraSegments extends Command
         $orphanClosures = [];
         $sectionLen = [];
         $hasOpening = false;
+        $tourist = null;
         foreach (DB::select('SELECT id, type, reuse, heritage_kind, event_date, source, source_url, confidence, section_resolution, section_from, section_to, section_pk_start_m,
                                     COALESCE(section_length_m, ROUND(ST_Length(section_geom::geography))) AS section_len
                              FROM line_events WHERE line_id = ?', [$line->id]) as $e) {
@@ -418,6 +422,15 @@ class BuildEraSegments extends Command
                 continue;
             }
             $hasOpening = $hasOpening || (bool) preg_match('/^(re)?opening|^heritage_start/', $e->type);
+            // Dernier événement d'un train touristique : un début sans fin dont la portion n'est pas localisée
+            // (676000, train du pays Cathare : Rivesaltes - Saint-Martin-Lys) roule aujourd'hui quelque part sur
+            // la ligne, sans que l'état patrimonial de sa portion puisse le dire (cf. piece()).
+            if (in_array($e->type, ['heritage_start', 'heritage_end'], true) && $e->heritage_kind === 'tourist_train'
+                && ($tourist === null || $e->event_date >= $tourist['date'])) {
+                $placed = in_array($e->section_resolution, self::USABLE_RESOLUTIONS, true)
+                    || ($e->section_from === null && $e->section_to === null && $e->section_pk_start_m === null);
+                $tourist = ['date' => $e->event_date, 'unplaced' => $e->type === 'heritage_start' && ! $placed];
+            }
             $whole = $e->section_resolution === null && $e->section_from === null && $e->section_pk_start_m === null;
             if (! $whole && ! in_array($e->section_resolution, self::USABLE_RESOLUTIONS, true)) {
                 // Réouverture sans AUCUNE portion citée : la source parle de la ligne en
@@ -447,6 +460,8 @@ class BuildEraSegments extends Command
             }
         }
 
+        $this->touristTrain = $tourist !== null && $tourist['unplaced'];
+
         return [$events, $orphanReopenings, $orphanClosures, $sectionLen, $hasOpening];
     }
 
@@ -472,6 +487,10 @@ class BuildEraSegments extends Command
         $historical = in_array($c->source, self::HISTORICAL_SOURCES, true);
         $closedToday = ($presentState !== null ? in_array($presentState, EraTimeline::GONE_STATES, true) : $historical)
             || ($sncfStatus !== null && ! $sncfStatus->isActive() && ! $c->ign_active);
+        // Ère courante : SNCF Réseau (exploitant) prime sur la BD TOPO (voie posée), sauf voie vendue ou
+        // transférée, ou ligne d'un train touristique non localisé (cf. EraContinuity::sncfClosesToday ; un
+        // train touristique localisé garde sa portion par son état patrimonial, cf. eraStates()).
+        $sncfCloses = $sncfStatus !== null && EraContinuity::sncfClosesToday((string) $c->sncf, (bool) $c->ign_active, $this->touristTrain);
         $pieceEvents = array_values(array_intersect_key($events, array_flip($evIds)));
         if ($sncfStatus?->isActive()) {
             $pieceEvents = $this->dropContradictedClosures($pieceEvents);
@@ -557,7 +576,8 @@ class BuildEraSegments extends Command
 
         return ['events' => $pieceEvents, 'evIds' => $evIds, 'present' => $presentState, 'since' => $presentSince,
             'historical' => $historical, 'abroad' => (bool) ($c->abroad ?? false), 'gone' => $presentState !== null ? in_array($presentState, EraTimeline::GONE_STATES, true) : $historical,
-            'sncf' => $sncfStatus, 'ign' => (bool) $c->ign_active, 'own_opening' => $own, 'whole_only' => $wholeOnly,
+            'sncf' => $sncfStatus, 'own_opening' => $own, 'whole_only' => $wholeOnly,
+            'sncf_closes' => $sncfCloses,
             'whole_first' => $wholeOpenings ? min($wholeOpenings) : null,
             'whole_last' => $completion !== null && $completion > min($wholeOpenings) ? $completion : null,
             'first_end' => $firstEnd, 'dated' => false,
@@ -796,9 +816,11 @@ class BuildEraSegments extends Command
                 if ($sncfStatus->isActive() && $state['status'] !== 'in_service' && ! $p['recent_closure']) {
                     // (Sauf fermeture récente et sourcée : le statut SNCF peut être périmé.)
                     $state = ['status' => 'in_service', 'traffic' => 'unknown'];
-                } elseif (! $sncfStatus->isActive() && $state['status'] === 'in_service' && ! $p['ign']) {
-                    // (Une voie que l'IGN voit « En service » reste en service même si SNCF Réseau
-                    // l'a déclassée : elle est exploitée par un autre gestionnaire, ex. RER A / RATP.)
+                } elseif ($state['status'] === 'in_service' && $p['sncf_closes']) {
+                    // (Neutralisée, fermée… : hors service même si l'IGN y voit une voie « En service ».
+                    // Une voie vendue ou transférée que l'IGN voit en service reste en service : elle est
+                    // exploitée par un autre gestionnaire, ex. RER A / RATP ; de même une ligne où roule un
+                    // train touristique ; cf. EraContinuity::sncfClosesToday.)
                     $state = ['status' => $sncfStatus->value, 'traffic' => 'unknown'];
                 }
             }
