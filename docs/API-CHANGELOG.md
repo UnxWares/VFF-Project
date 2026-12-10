@@ -13,6 +13,8 @@ versionné (`tests/Fixtures/api-contract.json`) et échoue si un champ, un param
   voie unique), celle que montre la bande du schéma ; `null` quand aucune voie principale n'a de vitesse déclarée (la bande
   retombe alors sur `kmh`). `kmh` ne change pas (plus forte vitesse de toutes les voies de la section). Paris-Austerlitz :
   `kmh` 90 (voies MVI, ST, V2TER), `main_kmh` 30 (V1, V2). GraphQL `TrackLayoutSpeed.main_kmh` ; MCP `line_track_layout`.
+- Données ouvertes, `projets/projets-etapes.csv` : colonne `note` (en dernier), la phrase de l'étape, texte écrit par VFF sous ODbL 1.0.
+  Colonnes existantes inchangées.
 
 ### Corrections
 

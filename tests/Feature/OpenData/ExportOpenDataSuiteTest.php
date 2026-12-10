@@ -176,9 +176,12 @@ class ExportOpenDataSuiteTest extends TestCase
         }
         $this->assertSame(['2024', 'year', 'false'], [$stages['works']['stage_date'], $stages['works']['date_precision'], $stages['works']['done']]);
         $text = (string) file_get_contents($this->out.'/projets/projets-etapes.csv');
-        foreach (['archeoferroviaire', 'persee', 'Presse régionale', 'Banque des Territoires', 'note'] as $needle) {
+        foreach (['archeoferroviaire', 'persee', 'Presse régionale', 'Banque des Territoires'] as $needle) {
             $this->assertStringNotContainsString($needle, $text);
         }
+        // Décision du 23/11 (21 h 25) : la phrase de l'étape, texte de VFF sous ODbL, sort aussi, avec chaque étape publiée.
+        $this->assertSame(['note', 'note', 'note'], [$stages['dup']['note'], $stages['works']['note'], $stages['funding']['note']]);
+        $this->assertStringNotContainsString('Résumé rédigé', $text);
         $withheld = array_column(OpenDataCatalogue::read($this->out), null, 'id')['projets']['withheld']['projects.stages']['removed'];
         $this->assertSame(3, array_sum($withheld), 'sans lien, non commercial (archeoferroviaire) et usage privé (Persée)');
 
