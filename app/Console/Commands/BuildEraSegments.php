@@ -684,15 +684,18 @@ class BuildEraSegments extends Command
      */
     private function junctionOpening(object $line): ?string
     {
-        // (Raccordement d'une famille de code de LGV, ex. 005390 Vendenheim de la LGV Est : jamais plus ancien que sa
-        // LGV ; daté seulement par une extrémité sur une LGV, comme une courte section.)
-        $named = str_starts_with(mb_strtolower((string) $line->name), 'raccordement')
+        // Un raccordement (nom « Raccordement… ») est toujours examiné, LGV ou non. Celui d'une famille de code de LGV
+        // (752323 Montereau, 431300 Massy, 005390 Vendenheim de la LGV Est) n'est daté que par une extrémité sur une LGV,
+        // comme une courte section : jamais plus ancien que sa LGV, et sans date s'il ne la touche pas (Vendenheim).
+        // Les autres raccordements nommés ($named) ouvrent au plus tôt avec la plus récente des lignes reliées.
+        $raccordement = str_starts_with(mb_strtolower((string) $line->name), 'raccordement');
+        $named = $raccordement
             && ! DB::selectOne(str_replace('{lgv}', Lgv::sql('l', null), "SELECT EXISTS (SELECT 1 FROM lines o JOIN lines l ON l.code = substr(o.code, 1, 3) || '000'
                 AND l.id <> o.id WHERE o.id = ? AND o.code ~ '^[0-9]{6}$' AND {lgv}) AS e"), [$line->id])->e;
-        if ($line->is_lgv && ! $named) {
+        if ($line->is_lgv && ! $raccordement) {
             return null;
         }
-        if (! $named && (int) $line->ref_length > self::SHORT_LINK_M) {
+        if (! $raccordement && (int) $line->ref_length > self::SHORT_LINK_M) {
             return null;
         }
         $ends = DB::select(str_replace('{lgv}', Lgv::sql('l', null), <<<'SQL'
