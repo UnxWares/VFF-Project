@@ -34,7 +34,7 @@ un chemin construit à partir d'une variable. Un retour arrière **renomme** ou 
 ## Prérequis
 
 - Un serveur d'UnxWares sous Debian 13, avec un accès `sudo`, les ports 80 et 443 ouverts au public, et rien
-  d'autre que SSH (22). PostgreSQL (5432), Valkey (6379) et Reverb (8080) n'écoutent que sur la boucle locale.
+  d'autre que SSH (22). PostgreSQL (5432), Valkey (6379 et 6380) et Reverb (8080) n'écoutent que sur la boucle locale.
 - Ses adresses IPv4 et IPv6, notées `SERVEUR_IPV4` et `SERVEUR_IPV6` ci-dessous.
 - L'accès au gestionnaire DNS de `vff-project.org` (Infomaniak) et à la messagerie d'UnxWares (Hetzner).
 - Une seconde machine (ou au moins un autre hôte) pour la page d'état Kener : une page d'état hébergée sur le
@@ -123,28 +123,66 @@ devient illisible avec la clé de production).
 - Retour arrière : jamais de restauration avec l'option de nettoyage par-dessus une base ; renommer la base
   manquée (`ALTER DATABASE vff RENAME TO vff_essai_<date>`), recréer une base vide (étape 3) et recommencer.
 
-## 5. Valkey (`valkey`)
+## 5. Valkey, deux instances (`valkey`)
 
-Dans `/etc/valkey/valkey.conf` :
+Deux instances, parce que les tuiles gardées en cache (jusqu'à environ 1 Go pour 21 ères) rempliraient une instance
+unique en `noeviction`, et la file d'attente refuserait alors ses écritures :
+
+| Instance | Unité | Fichier | Port | Contenu | Politique |
+| --- | --- | --- | --- | --- | --- |
+| file | `valkey-server.service` | `/etc/valkey/valkey.conf` | 6379 | file, sessions, verrous, relais des vignettes de Commons | `noeviction`, `maxmemory 512mb` |
+| cache | `valkey-server@cache.service` | `/etc/valkey/valkey-cache.conf` | 6380 | tuiles et fiches en cache | `allkeys-lru`, `maxmemory 1536mb` |
+
+`valkey-server@.service` est le gabarit du paquet Debian 13 (`valkey-server` 8.1) : il lance
+`/usr/bin/valkey-server /etc/valkey/valkey-%i.conf`, donc l'instance `cache` lit `valkey-cache.conf`. À vérifier une
+fois : `systemctl cat valkey-server@cache`. Le cache ne sert qu'à aller plus vite : le perdre ne casse rien, d'où
+`allkeys-lru` et aucune écriture sur disque.
+
+`maxmemory` du cache d'après la mesure du poste : 1 588 clés pour 66 Mo en tout, une tuile d'une ère valant en
+moyenne 31 Ko (mesure `MEMORY USAGE` sur 400 tuiles) ; tuiles jusqu'au zoom 10, 21 ères, deux formats : environ
+1 Go, d'où 1536 Mo avec de la marge. Si le serveur a moins de 4 Go de mémoire, descendre à 768 Mo : nginx garde déjà
+les tuiles versionnées sur disque (5 Go). File et sessions : 512 Mo suffisent largement.
+
+Instance de la file, dans `/etc/valkey/valkey.conf` :
 
 ```
 bind 127.0.0.1 -::1
+port 6379
 requirepass <openssl rand -hex 32>
-maxmemory 1gb
+maxmemory 512mb
 maxmemory-policy noeviction
 ```
 
-`noeviction` : la file d'attente, les sessions et la liste des vignettes de Commons vivent dans la même instance ;
-une éviction perdrait des travaux. `/up/details` signale une file pleine.
+Instance de cache, nouveau fichier `/etc/valkey/valkey-cache.conf` (propriétaire `valkey`, mode 640) :
+
+```
+bind 127.0.0.1 -::1
+port 6380
+requirepass <un autre openssl rand -hex 32>
+maxmemory 1536mb
+maxmemory-policy allkeys-lru
+save ""
+appendonly no
+```
+
+`noeviction` sur la file : une éviction perdrait des travaux et des sessions (`/up/details` signale une file pleine).
+Dans `.env` : `REDIS_PASSWORD` = mot de passe de la file ; `REDIS_CACHE_HOST=127.0.0.1`, `REDIS_CACHE_PORT=6380`,
+`REDIS_CACHE_PASSWORD` = celui du cache. Sans ces trois variables la connexion `cache` retombe sur `REDIS_*` (poste de
+dev : une seule instance). Les verrous du cache restent sur l'instance de la file (`lock_connection`).
 
 ```bash
 sudo systemctl restart valkey-server
+sudo systemctl enable --now valkey-server@cache
 sudo deploy/bin/mise-en-production.sh --appliquer --etape valkey
 ```
 
-- Contrôle : `REDISCLI_AUTH=<mot de passe> valkey-cli ping` répond `PONG` ; le script vérifie aussi `REDIS_PASSWORD`
-  de `.env` (étape 6), donc relancer cette étape après l'étape 6.
-- Retour arrière : remettre l'ancien `valkey.conf` (copie faite avant l'édition) et redémarrer.
+- Contrôle : `REDISCLI_AUTH=<mot de passe file> valkey-cli ping` et `REDISCLI_AUTH=<mot de passe cache> valkey-cli -p 6380 ping`
+  répondent `PONG` ; `valkey-cli -p 6380 config get maxmemory-policy` donne `allkeys-lru`. Le script vérifie les deux
+  fichiers, les deux ports (boucle locale seulement) et les deux mots de passe de `.env` (étape 6), donc relancer cette
+  étape après l'étape 6. Après le premier trafic : `valkey-cli -p 6380 info memory` (`used_memory_human`) et
+  `info stats` (`evicted_keys`) ; `evicted_keys` qui monte vite signifie qu'il faut plus de mémoire.
+- Retour arrière : remettre l'ancien `valkey.conf` (copie faite avant l'édition) ; pour le cache,
+  `sudo systemctl disable --now valkey-server@cache` et retirer `REDIS_CACHE_*` de `.env` (le cache retombe sur la file).
 
 ## 6. Application (`application`)
 
@@ -169,7 +207,8 @@ Valeurs de `.env` contrôlées par le script (les autres gardent leur défaut de
 | `LOG_STACK`, `LOG_LEVEL` | `daily,json-errors`, `warning` |
 | `DB_PASSWORD` | celui de l'étape 3 |
 | `CACHE_STORE`, `QUEUE_CONNECTION`, `SESSION_DRIVER` | `redis` (Valkey ; Laravel nomme ainsi le protocole) |
-| `REDIS_CLIENT`, `REDIS_PASSWORD` | `phpredis` (extension `php8.5-redis`, pas la bibliothèque `predis` du poste), `requirepass` de l'étape 5 |
+| `REDIS_CLIENT`, `REDIS_PASSWORD` | `phpredis` (extension `php8.5-redis`, pas la bibliothèque `predis` du poste), `requirepass` de la file (étape 5) |
+| `REDIS_CACHE_HOST`, `REDIS_CACHE_PORT`, `REDIS_CACHE_PASSWORD` | `127.0.0.1`, `6380`, `requirepass` de l'instance de cache (étape 5) |
 | `MAIL_MAILER`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` | `smtp` et le relais d'envoi de la messagerie d'UnxWares |
 | `MAIL_FROM_ADDRESS` | `noreply@vff-project.org` |
 | `CSP_ENFORCE` | `true` (politique bloquante, décision du 22/11/2026) |

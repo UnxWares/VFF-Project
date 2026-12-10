@@ -137,12 +137,15 @@ return [
             'database' => env('REDIS_DB', '0'),
         ],
 
+        // Cache : en production, une instance Valkey à part (allkeys-lru, port 6380, mot de passe à elle) pour que les
+        // tuiles gardées ne remplissent jamais celle de la file et des sessions (noeviction). Absentes, les variables
+        // REDIS_CACHE_* retombent sur REDIS_* : le poste de dev garde une seule instance.
         'cache' => [
-            'url' => env('REDIS_URL'),
-            'host' => env('REDIS_HOST', '127.0.0.1'),
-            'username' => env('REDIS_USERNAME'),
-            'password' => env('REDIS_PASSWORD'),
-            'port' => env('REDIS_PORT', '6379'),
+            'url' => env('REDIS_CACHE_URL', env('REDIS_URL')),
+            'host' => env('REDIS_CACHE_HOST', env('REDIS_HOST', '127.0.0.1')),
+            'username' => env('REDIS_CACHE_USERNAME', env('REDIS_USERNAME')),
+            'password' => env('REDIS_CACHE_PASSWORD', env('REDIS_PASSWORD')),
+            'port' => env('REDIS_CACHE_PORT', env('REDIS_PORT', '6379')),
             'database' => env('REDIS_CACHE_DB', '1'),
         ],
 
