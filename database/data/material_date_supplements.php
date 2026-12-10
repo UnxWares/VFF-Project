@@ -39,6 +39,26 @@ return [
         ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
         ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
     ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 27500', 'revid' => 241011837, 'quote' => 'Alimentation = 1,5 kV CC / 25 kV 50 Hz'], // Z 27500
+    ['material' => 'Q2366763', 'field' => 'electrification', 'value' => [
+        ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
+        ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
+    ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 20500', 'revid' => 241676339, 'quote' => 'Alimentation = 1,5 kV continu / monophasé 25 kV 50 Hz'], // Z 20500
+    ['material' => 'Q2913447', 'field' => 'electrification', 'value' => [
+        ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
+        ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
+    ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 20900', 'revid' => 237033069, 'quote' => 'Alimentation = 1,5 kV CC / 25 kV 50 Hz'], // Z 20900
+    ['material' => 'Q849558', 'field' => 'electrification', 'value' => [
+        ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
+        ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
+    ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 21500', 'revid' => 239063434, 'quote' => 'Alimentation = Bicourant : 1,5 kV CC / monophasé 25 kV 50 Hz'], // Z 21500
+    ['material' => 'Q2628289', 'field' => 'electrification', 'value' => [
+        ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
+        ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
+    ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 22500', 'revid' => 242123107, 'quote' => 'Alimentation = 1,5 kV CC / 25 kV 50 Hz'], // Z 22500
+    ['material' => 'Q839113', 'field' => 'electrification', 'value' => [
+        ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
+        ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
+    ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 24500', 'revid' => 241466763, 'quote' => 'Alimentation = Bicourant : 1,5 kV CC / monophasé 25 kV 50 Hz'], // Z 24500
     ['material' => 'Q839113', 'field' => 'in_service_from', 'value' => 2004, 'basis' => 'livraison de la première unité', 'source' => 'Z 24500', 'revid' => 241466763, 'quote' => 'des livraisons qui se sont étalées de 2004 à 2010'], // Z 24500
     ['material' => 'Q521281', 'field' => 'in_service_from', 'value' => 2007, 'basis' => 'début du service commercial', 'source' => 'B 82500', 'revid' => 240196239, 'quote' => 'depuis le mardi 9 octobre 2007'], // B 82500
     ['material' => 'Q2815066', 'field' => 'in_service_to', 'value' => 1961, 'basis' => 'retrait de la dernière unité', 'source' => '232 BT PLM 1 à 45', 'revid' => 234222016, 'quote' => 'Entre 1959 et 1961, les dernières locomotives de cette série sont retirées de la circulation'], // 232 BT PLM 1 à 45

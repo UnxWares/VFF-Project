@@ -149,6 +149,9 @@ class MaterialDataFilesTest extends TestCase
         $this->assertSame(2004, $by['Q847148']['in_service_from'], 'B 81500 : première rame livrée le 6/02/2004');
         $this->assertSame(2005, $by['Q822918']['in_service_from'], 'Z 27500');
         $this->assertSame(['Q21253457', 'Q106530439'], array_column($by['Q822918']['electrification'], 'wikidata_id'), 'Z 27500 : 1,5 kV continu et 25 kV 50 Hz');
+        foreach (['Q2366763' => 'Z 20500', 'Q2913447' => 'Z 20900', 'Q849558' => 'Z 21500', 'Q2628289' => 'Z 22500', 'Q839113' => 'Z 24500'] as $qid => $name) {
+            $this->assertSame(['Q21253457', 'Q106530439'], array_column($by[$qid]['electrification'] ?? [], 'wikidata_id'), "{$name} : bicourant 1,5 kV continu et 25 kV 50 Hz");
+        }
         $this->assertSame(40, $by['Q120253257']['units_built'], 'Z 56600');
         $this->assertSame(27, $by['Q137669875']['units_built'], 'Z 56800');
         $this->assertSame(2024, $by['Q137669875']['in_service_from'], 'Z 56800');

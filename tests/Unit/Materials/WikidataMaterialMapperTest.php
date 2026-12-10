@@ -406,6 +406,17 @@ class WikidataMaterialMapperTest extends TestCase
         $this->assertNull($other['electrification'], 'une autre série n\'est pas touchée');
     }
 
+    /** Les cinq autres séries bicourant que Wikidata laisse sans P930 (Z 20500, Z 20900, Z 21500, Z 22500, Z 24500) : même relevé. */
+    public function test_hand_read_power_systems_fill_the_other_dual_voltage_series(): void
+    {
+        foreach (['Q2366763', 'Q2913447', 'Q849558', 'Q2628289', 'Q839113'] as $qid) {
+            $sheet = $this->mapper->map($qid, $this->bb15000(['P930' => []]), ['Q625151'], self::LABELS, [], []);
+            $this->assertSame(['Q21253457', 'Q106530439'], array_column($sheet['electrification'] ?? [], 'wikidata_id'), $qid);
+            $this->assertSame('wikipedia', $sheet['provenance']['electrification']['source'], $qid);
+            $this->assertTrue(LineMaterialLinker::isElectricOnly('automotrice', $sheet['electrification']), "{$qid} : série électrique");
+        }
+    }
+
     /** Valeur relevée dans l'article d'une autre édition de Wikipédia : la provenance garde la langue, pour le permalien. */
     public function test_a_value_read_in_another_language_edition_keeps_its_language_in_the_provenance(): void
     {
