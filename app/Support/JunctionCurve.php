@@ -31,6 +31,9 @@ class JunctionCurve
 
     public const SD_MIN = 15.0;
 
+    /** Jonction latérale (lateral) : départ au plus LATERAL_SD_MAX m en amont du bout (recul de la règle 11). */
+    public const LATERAL_SD_MAX = 100.0;
+
     /** Pas (m) des départs essayés. */
     public const SD_STEP = 5.0;
 
@@ -92,6 +95,61 @@ class JunctionCurve
             for ($sD = max(self::SD_MIN, $sCoude + 10.0); $sD <= $sMax; $sD += self::SD_STEP) {
                 $c = self::candidate($a, $ca, $w, $cw, $sD, $alpha);
                 if ($c === null || $c['radius'] < $rFloor) {
+                    continue;
+                }
+                $c['alpha'] = $alphaDeg;
+                if ($c['radius'] >= $rTarget) {
+                    return $c;
+                }
+                if ($best === null || $c['radius'] > $best['radius']) {
+                    $best = $c;
+                }
+            }
+            if ($best !== null) {
+                return $best;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Jonction LATÉRALE (BuildSharedTrack, règle 3 bis) : la branche s'arrête à côté de la ligne principale, presque
+     * parallèle (aucun coude à lisser, aucune arrivée) ; même construction que plan(), départ D à sD m en amont du bout
+     * A[0] (0 : au bout même, la branche est gardée entière ; au plus LATERAL_SD_MAX), arrivée J sur W DEVANT la
+     * projection du bout ; refusée pour une branche qui s'écarte de W à son bout. Choix : le plus
+     * petit alpha, puis le départ le plus proche du bout qui donne un rayon >= rTarget ; à défaut, le plus grand rayon >=
+     * rFloor. Null si aucune courbe ne convient (écart trop grand pour LEN_MAX, branche qui s'éloigne).
+     *
+     * @param  list<array{0: float, 1: float}>  $a  branche, du bout vers l'amont
+     * @param  list<array{0: float, 1: float}>  $w  ligne principale dessinée autour de la projection du bout
+     * @param  float|null  $sBlock  distance (m, depuis le bout) de la première autre jonction de la branche : départ avant
+     * @return array{sD: float, alpha: float, radius: float, length: float, sJ: float, points: list<array{0: float, 1: float}>}|null
+     */
+    public static function lateral(array $a, array $w, float $rTarget, float $rFloor, ?float $sBlock = null): ?array
+    {
+        $ca = self::cumul($a);
+        $cw = self::cumul($w);
+        $la = end($ca);
+        if ($la < 25.0 || end($cw) < 10.0) {
+            return null;
+        }
+        $p = self::locate($w, $cw, $a[0]);
+        // Sens de la branche le long de W : du point 20 m en amont vers le bout.
+        $up = self::at($a, $ca, 20.0);
+        $h = self::unit(self::sub($a[0], $up));
+        // Branche qui s'écarte de W à son bout (terminus qui s'en détache) : pas de jonction devant elle.
+        if ($h === null || $p['d'] > self::locate($w, $cw, $up)['d'] + 1.0) {
+            return null;
+        }
+        $forward = self::dot($h, self::tangent($w, $cw, $p['s'])) >= 0 ? 1.0 : -1.0;
+        $sMax = min(self::LATERAL_SD_MAX, $la - 20.0, $sBlock !== null ? $sBlock - 2.0 : INF);
+        $best = null;
+        foreach (self::ALPHAS as $alphaDeg) {
+            for ($sD = 0.0; $sD <= $sMax; $sD += self::SD_STEP) {
+                $c = self::candidate($a, $ca, $w, $cw, $sD, deg2rad($alphaDeg));
+                // Arrivée devant le bout (jamais en arrière : la jonction est dans le prolongement de la branche).
+                if ($c === null || $c['radius'] < $rFloor || ($c['sJ'] - $p['s']) * $forward <= 0) {
                     continue;
                 }
                 $c['alpha'] = $alphaDeg;

@@ -250,6 +250,20 @@ class JunctionRepairLateralTest extends TestCase
         $this->assertEqualsWithDelta(self::Y0, end($pts)[1], 0.5);
     }
 
+    public function test_end_that_already_touched_the_line_upstream_is_left_alone(): void
+    {
+        // Montereau (746000 le long de 830000) : la branche rejoint L 100 m avant son bout, puis la longe à 10 m le long d'un
+        // quai : la jonction existe, le bout la dépasse ; aucune seconde jonction.
+        $this->lateralNetwork();
+        DB::table('line_reference_parts')->where('line_id', $this->line->id)->delete();
+        $this->part($this->line->id, 'osm', $this->rel([[-700, 300], [-150, 0], [-100, 10], [0, 10]]));
+
+        $stats = $this->repair();
+
+        $this->assertSame(0, $stats['lateral_smoothed'] + $stats['lateral_routed']);
+        $this->assertContains('bout qui dépasse', $this->refusals());
+    }
+
     public function test_rule_is_on_by_default_and_can_be_turned_off(): void
     {
         $this->assertTrue((new JunctionRepair)->joinLateral);

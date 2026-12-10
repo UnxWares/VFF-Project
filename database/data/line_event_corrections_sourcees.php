@@ -290,4 +290,17 @@ return [
         'quote' => 'Dépose immédiate de la voie 1, sur l\'ancien itinéraire, la voie 2 sera démontée début 1975, jusqu\'à Saint-Martin-d\'Hères, puis en 1983, pour le tronçon final, entre cette commune et Gières',
         'reason' => 'dernière voie de l\'ancien tracé déposée jusqu\'à Gières en 1983 : plus aucune circulation de Grenoble à Gières par la ville (sans cette date, le moteur prenait la fermeture pour travaux de 2012 de Gières - Montmélian)',
     ],
+    // 4161 Vienne - Voiron (tramway des CEN, voie métrique) : voyageurs fermés en 1933 (déjà en base), tout trafic en 1936.
+    // Sans cette date, la portion restait « en service » (fret) jusqu'en 2020, puis disparaissait en 2030
+    // (lines.km_drop_without_event, chantier invariants-traces du 10/12/2026).
+    [
+        'line' => '4161',
+        'action' => 'add',
+        'type' => 'closure',
+        'date' => '1936-01-01',
+        'precision' => 'year',
+        'source_url' => 'https://fr.wikipedia.org/w/index.php?title=Ligne_de_tramway_de_Vienne_%C3%A0_Charavines_et_Voiron&oldid=241314273',
+        'quote' => 'Elle est fermée au trafic voyageurs en 1933 et à tout-trafic en 1936',
+        'reason' => 'fin de tout trafic sur toute la ligne en 1936, trois ans après les voyageurs',
+    ],
 ];

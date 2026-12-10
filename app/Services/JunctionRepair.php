@@ -426,6 +426,12 @@ class JunctionRepair
     /** Règle 11 : rayon (m) où l'on mesure la part en souterrain des voies rattachées à chaque ligne (niveaux). */
     public const LATERAL_LEVEL_M = 500.0;
 
+    /**
+     * Règle 11 : derniers mètres (m) du dessin de la ligne où un contact avec L signale un bout qui la dépasse (la jonction
+     * existe plus haut : quai le long de L après l'aiguillage, Montereau, 746000 qui touche 830000 70 m avant son bout).
+     */
+    public const LATERAL_TAIL_M = 200.0;
+
     /** Règle 11 : autres lignes à portée essayées au plus, de la plus proche à la plus éloignée. */
     public const LATERAL_CANDIDATES = 4;
 
@@ -3127,8 +3133,8 @@ class JunctionRepair
             $s = array_reverse($s);
         }
         $slen = $this->plen($s);
-        // Bout qui touche déjà L dans ses 30 derniers m : il la dépasse (build-shared-track), rien à raccorder.
-        for ($b = 0.0; $b <= min(30.0, $slen); $b += 2.0) {
+        // Bout qui touche déjà L dans ses LATERAL_TAIL_M derniers m : il la dépasse, la jonction existe plus haut, rien à raccorder.
+        for ($b = 0.0; $b <= min(self::LATERAL_TAIL_M, $slen); $b += 2.0) {
             if ($this->distToLine($tc, $this->pointAlong($s, $slen - $b)) <= self::SOURCE_JOIN_SNAP_M) {
                 return 'bout qui dépasse';
             }
@@ -3168,17 +3174,51 @@ class JunctionRepair
     }
 
     /**
+     * Expression SQL booléenne « voie en souterrain » pour la voie source d'alias $st (BD TOPO
+     * position_par_rapport_au_sol négative ; OSM tunnel, layer négatif ou location=underground). Partagée avec
+     * vff:build-shared-track (règle 3 bis) et DataInvariants (lines.junction_gap_lateral) : mêmes niveaux partout.
+     */
+    public static function undergroundSql(string $st): string
+    {
+        return "(({$st}.source = 'bdtopo' AND COALESCE({$st}.properties->>'position_par_rapport_au_sol', '') ~ '^-[0-9]')"
+            ." OR ({$st}.source = 'osm' AND (COALESCE({$st}.properties->>'tunnel', 'no') NOT IN ('no', '')"
+            ." OR COALESCE({$st}.properties->>'layer', '') ~ '^-[0-9]' OR {$st}.properties->>'location' = 'underground')))";
+    }
+
+    /**
+     * Expression SQL booléenne « niveaux différents » de la règle 11 (lateralCheck), hors du pool de recalage : voies
+     * précises candidates (TraceConflation::CANDIDATES, familles contrib, bdtopo, osm) à 2 m du bout $p et à 2 m du point
+     * $q de l'autre ligne toutes en souterrain d'un côté et toutes au sol de l'autre, ou part en souterrain des voies
+     * rattachées à chaque ligne ($lineA, $lineB) dans un rayon de LATERAL_LEVEL_M du bout de part et d'autre de 50 %
+     * (au moins 50 m de voies de chaque côté). $p et $q : géométries Lambert-93 (expressions SQL).
+     */
+    public static function levelMismatchSql(string $p, string $q, string $lineA, string $lineB): string
+    {
+        $u = self::undergroundSql('st');
+        $precise = self::preciseTraceSql();
+        $at = fn (string $pt) => "(SELECT CASE WHEN bool_and(z.u) THEN 1 WHEN NOT bool_or(z.u) THEN 0 END FROM (
+                SELECT {$u} AS u FROM source_traces st WHERE ({$precise}) AND st.geom && ST_Transform(ST_Expand({$pt}, 2), 4326)
+                  AND ST_DWithin(ST_Transform(st.geom, 2154), {$pt}, 2)) z)";
+        $r = self::LATERAL_LEVEL_M;
+        $share = fn (string $line) => "(SELECT CASE WHEN SUM(z.len) >= 50 THEN COALESCE(SUM(z.len) FILTER (WHERE z.u), 0) / SUM(z.len) END FROM (
+                SELECT ST_Length(ST_Intersection(ST_Transform(st.geom, 2154), ST_Buffer({$p}, {$r}, 8))) AS len, {$u} AS u
+                FROM source_traces st WHERE ({$precise}) AND st.line_id = {$line} AND st.geom && ST_Transform(ST_Expand({$p}, {$r}), 4326)
+                  AND ST_DWithin(ST_Transform(st.geom, 2154), {$p}, {$r})) z)";
+
+        return "(COALESCE({$at($p)} <> {$at($q)}, FALSE) OR COALESCE(({$share($lineA)} >= 0.5) <> ({$share($lineB)} >= 0.5), FALSE))";
+    }
+
+    /**
      * Voies précises du pool à moins de 2 m du point : toutes en souterrain (BD TOPO position_par_rapport_au_sol
      * négative ; OSM tunnel, layer négatif ou location=underground) → true, toutes au sol ou au-dessus → false, sinon
      * (aucune voie, ou les deux : tête de tunnel) null.
      */
     private function underground(float $x, float $y): ?bool
     {
-        $r = DB::selectOne(<<<'SQL'
+        $u = self::undergroundSql('st');
+        $r = DB::selectOne(<<<SQL
             SELECT COUNT(*) FILTER (WHERE u) AS under, COUNT(*) FILTER (WHERE NOT u) AS over FROM (
-                SELECT (st.source = 'bdtopo' AND COALESCE(st.properties->>'position_par_rapport_au_sol', '') ~ '^-[0-9]')
-                    OR (st.source = 'osm' AND (COALESCE(st.properties->>'tunnel', 'no') NOT IN ('no', '') OR COALESCE(st.properties->>'layer', '') ~ '^-[0-9]'
-                                                OR st.properties->>'location' = 'underground')) AS u
+                SELECT {$u} AS u
                 FROM cf_pool p JOIN source_traces st ON st.id = p.id
                 WHERE p.cand AND p.family IN ('contrib', 'bdtopo', 'osm') AND ST_DWithin(p.g, ST_SetSRID(ST_MakePoint(:x, :y), 2154), 2)
             ) z
@@ -3199,13 +3239,11 @@ class JunctionRepair
      */
     private function undergroundShare(int $lineId, float $x, float $y): ?float
     {
-        $r = DB::selectOne(<<<'SQL'
+        $u = self::undergroundSql('st');
+        $r = DB::selectOne(<<<SQL
             WITH e AS (SELECT ST_Buffer(ST_SetSRID(ST_MakePoint(:x, :y), 2154), :r, 8) AS w)
             SELECT SUM(z.len) AS len, SUM(z.len) FILTER (WHERE z.u) AS under FROM (
-                SELECT ST_Length(ST_Intersection(p.g, e.w)) AS len,
-                       (st.source = 'bdtopo' AND COALESCE(st.properties->>'position_par_rapport_au_sol', '') ~ '^-[0-9]')
-                    OR (st.source = 'osm' AND (COALESCE(st.properties->>'tunnel', 'no') NOT IN ('no', '') OR COALESCE(st.properties->>'layer', '') ~ '^-[0-9]'
-                                                OR st.properties->>'location' = 'underground')) AS u
+                SELECT ST_Length(ST_Intersection(p.g, e.w)) AS len, {$u} AS u
                 FROM cf_pool p JOIN source_traces st ON st.id = p.id, e
                 WHERE p.cand AND p.family IN ('contrib', 'bdtopo', 'osm') AND p.line_id = :line AND p.g && e.w AND ST_Intersects(p.g, e.w)
             ) z
@@ -3246,12 +3284,35 @@ class JunctionRepair
      */
     private function deadEndTrack(array $e): bool
     {
-        return (bool) DB::selectOne(<<<'SQL'
-            WITH e AS (SELECT ST_SetSRID(ST_MakePoint(:x, :y), 2154) AS p, ST_SetSRID(ST_MakePoint(:qx, :qy), 2154) AS q)
-            SELECT 1 AS x FROM e
-            WHERE EXISTS (SELECT 1 FROM cf_pool p WHERE p.cand AND p.family IN ('contrib', 'bdtopo', 'osm') AND ST_DWithin(p.g, e.p, 1.5))
-              AND NOT EXISTS (SELECT 1 FROM cf_pool p WHERE p.cand AND p.family IN ('contrib', 'bdtopo', 'osm') AND ST_DWithin(p.g, e.q, 3))
-            SQL, ['x' => $e['x'], 'y' => $e['y'], 'qx' => $e['x'] + 20 * sin($e['az']), 'qy' => $e['y'] + 20 * cos($e['az'])]);
+        $dead = self::deadEndSql('e.p', 'e.az');
+
+        return (bool) DB::selectOne(<<<SQL
+            WITH e AS (SELECT ST_SetSRID(ST_MakePoint(:x, :y), 2154) AS p, CAST(:az AS float8) AS az)
+            SELECT 1 AS x FROM e WHERE {$dead}
+            SQL, ['x' => $e['x'], 'y' => $e['y'], 'az' => $e['az']]);
+    }
+
+    /** Filtre SQL des voies précises candidates (TraceConflation::CANDIDATES, familles contrib, bdtopo, osm), colonnes de source_traces sans alias. */
+    public static function preciseTraceSql(): string
+    {
+        return implode(' OR ', array_map(fn ($c) => '('.$c[3].')',
+            array_filter(TraceConflation::CANDIDATES, fn ($c) => in_array($c[0], ['contrib', 'bdtopo', 'osm'], true))));
+    }
+
+    /**
+     * Expression SQL booléenne « bout posé sur une voie précise en impasse » (deadEndTrack) : voie précise candidate à
+     * 1,5 m du bout $p (Lambert-93), aucune à 3 m du point situé 20 m devant lui (cap $az, radians). Partagée avec
+     * DataInvariants (lines.junction_gap_lateral) : un tel bout est un terminus, pas une jonction à faire.
+     */
+    public static function deadEndSql(string $p, string $az): string
+    {
+        $precise = self::preciseTraceSql();
+        $q = "ST_Translate({$p}, 20 * sin({$az}), 20 * cos({$az}))";
+
+        return "(EXISTS (SELECT 1 FROM source_traces WHERE ({$precise}) AND geom && ST_Transform(ST_Expand({$p}, 1.5), 4326)
+                         AND ST_DWithin(ST_Transform(geom, 2154), {$p}, 1.5))
+                 AND NOT EXISTS (SELECT 1 FROM source_traces WHERE ({$precise}) AND geom && ST_Transform(ST_Expand({$q}, 3), 4326)
+                         AND ST_DWithin(ST_Transform(geom, 2154), {$q}, 3)))";
     }
 
     /**

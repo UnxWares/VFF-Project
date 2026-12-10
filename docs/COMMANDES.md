@@ -573,7 +573,11 @@ et nettoyage `--no-single-axis`) sont arrivées les 21 et 22/11 ; leur docblock 
   ligne à l'écart sur plus de 150 m, sans la traverser, sans doubler la ligne), sinon par une courbe estimée
   « raccord-lisse » tangente aux deux voies, devant le bout, de rayon plausible, qui se rapproche toujours de l'autre
   ligne et ne croise ni une voie précise ni le dessin d'une ligne (refusée devant une voie précise en impasse). La
-  jonction tombe à 0 m ; ce sont les bouts que compte l'invariant `lines.junction_gap_lateral`.
+  jonction tombe à 0 m ; ce sont les bouts que compte l'invariant `lines.junction_gap_lateral`. La règle ne voit que les
+  bouts du tracé de référence : un bout que crée le découpage des ères (suite pas encore ouverte, comme 977000 en 1840
+  près de Viroflay-Rive-Gauche) est raccordé, ère par ère, par la règle 3 bis de `vff:build-shared-track` (mêmes
+  conditions, courbe tangente au bout posée sur le dessin de l'autre ligne). Un bout de la référence posé sur une ligne
+  que l'ère ne dessine pas encore est un terminus (RER B à Châtelet en 1980) : ni raccordé, ni compté.
 
 Ces règles ne s'appliquent au réseau qu'au prochain recalcul des lignes (scripts d'application des rapports d'agents, voir
 `REPRISE.md`).
