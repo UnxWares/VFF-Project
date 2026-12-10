@@ -82,7 +82,9 @@ class PageQueryBudgetTest extends TestCase
     {
         return [
             'accueil' => ['/', 10],
-            'carte' => ['/maps', 3],
+            // 5 : les versions des données de chaque ère (MapDataCache::eraVersions, 10/12/2026), deux lectures
+            // gardées une minute puis relues après la réponse : la visite suivante en fait 2.
+            'carte' => ['/maps', 5],
             'annuaire des lignes' => ['/lines', 10],
             'annuaire des gares' => ['/stations', 7],
             'matériel' => ['/materials', 4],

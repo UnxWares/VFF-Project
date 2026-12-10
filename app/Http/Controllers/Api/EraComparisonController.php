@@ -124,12 +124,13 @@ class EraComparisonController extends Controller
         }
         [$from, $to] = $pair;
 
-        // Cache serveur, ETag et gzip comme les tuiles d'une ère (MapDataCache).
+        // Cache serveur, ETag et gzip comme les tuiles d'une ère (MapDataCache), sous la version des deux ères.
         return $this->cache->tile(
             $request,
             "compare:{$from->year}:{$to->year}:{$z}:{$x}:{$y}",
             $z,
             fn (): string => $this->comparison->tile($from->id, $to->id, $z, $x, $y),
+            $this->cache->compareVersion((int) $from->year, (int) $to->year),
         );
     }
 

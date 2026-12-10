@@ -6,6 +6,7 @@ use App\Models\Line;
 use App\Models\Station;
 use Clickbar\Magellan\Data\Geometries\Point;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -59,7 +60,10 @@ class QueryParameterRobustnessTest extends TestCase
                     ->component($component)
                     ->where('currentEraYear', 2030)
                     ->has('eras', 2)
-                    ->where('eras.0', ['year' => 1960, 'label' => 'Années 1960', 'is_current' => false, 'segment_count' => 1, 'has_data' => true, 'open_km' => null, 'colorings' => ['electrification', 'speed']])
+                    // Versions des données de l'ère (MapDataCache::eraVersions) : empreintes, vérifiées par MapDataCacheTest.
+                    ->where('eras.0', fn (Collection $era): bool => $era->except(['tiles_version', 'stations_version'])->all()
+                        === ['year' => 1960, 'label' => 'Années 1960', 'is_current' => false, 'segment_count' => 1, 'has_data' => true, 'open_km' => null, 'colorings' => ['electrification', 'speed']]
+                        && preg_match('/^[0-9a-f]{16}$/', (string) $era['tiles_version']) === 1)
                     ->where('eras.1.is_current', true));
         }
     }

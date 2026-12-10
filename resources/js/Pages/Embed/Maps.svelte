@@ -11,6 +11,7 @@
     import { NO_ORM, activeLayers, layerNotices, readLayers } from '$lib/mapLayers.js';
     import { readTint } from '$lib/eraTint.js';
     import { readMapView } from '$lib/mapView.js';
+    import { eraVersionsOf } from '$lib/eraVersions.js';
     import {
         DEFAULT_SPEED,
         createPlayback,
@@ -53,6 +54,8 @@
     const eraLabels = $derived(
         Object.fromEntries((erasProp ?? []).filter((e) => e.label).map((e) => [e.year, e.label])),
     );
+    // Version des données de chaque époque, dans l'adresse des tuiles et des gares (lib/eraVersions.js).
+    const eraVersions = $derived(eraVersionsOf(erasProp));
 
     const FRANCE_BOUNDS = [
         [-5.2, 41.3],
@@ -281,6 +284,7 @@
         onEraShown={(year) => playback.shown(year)}
         {preloadEra}
         {dataVersion}
+        {eraVersions}
         {center}
         {zoom}
         height="100%"
