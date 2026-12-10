@@ -237,4 +237,57 @@ return [
         'quote' => 'ouverte en même temps que le premier tronçon de la ligne 11 du tramway d\'Île-de-France, le 1er juillet 2017',
         'reason' => 'mise en service du tram-train T11 Express sur la Tangentielle Nord (premier tronçon, d\'Épinay-sur-Seine au Bourget)',
     ],
+
+    // 909903 Déviation de la ligne de Grenoble à Montmélian (« bifurcation de Veynes », Grenoble - Échirolles - Gières) :
+    // aucune date, la déviation manquait à toutes les ères historiques ; aux ères 1970 à 2020, la ligne de Grenoble à
+    // Montmélian passait encore par son ancien tracé urbain (troué de 310 m à Saint-Martin-d'Hères), si bien que le graphe
+    // de ces ères n'avait aucun chemin Grenoble - Gières et qu'Annecy - Grenoble passait par Saint-André-le-Gaz. Mise en
+    // service le 28 octobre 1967 pour les Jeux olympiques d'hiver ; l'ancien tracé perd alors ses trains (embranchement de
+    // la Capuche), voie 1 déposée tout de suite, voie 2 jusqu'à Saint-Martin-d'Hères en 1975 et jusqu'à Gières en 1983.
+    [
+        'line' => '909903',
+        'action' => 'add',
+        'type' => 'opening',
+        'date' => '1967-10-28',
+        'precision' => 'day',
+        'source_url' => 'https://fr.wikipedia.org/w/index.php?title=Ligne_de_Grenoble_%C3%A0_Montm%C3%A9lian&oldid=239895345',
+        'quote' => 'Ouverture de la bifurcation de Grenoble et de la gare provisoire de Grenoble-Olympique : 28 octobre 1967',
+        'reason' => 'mise en service de la déviation de 8 km entre la sortie de Grenoble et Gières (ligne 909903, « bifurcation de Veynes »), construite pour les Jeux olympiques d\'hiver de 1968',
+    ],
+    // Électrification de Grenoble à Gières (septembre 1991, déjà posée sur 909000 par line_event_corrections_electrification_missing.php) :
+    // depuis 1967, de Grenoble à Gières, les trains passent par la déviation, qui porte donc cette caténaire.
+    [
+        'line' => '909903',
+        'action' => 'add',
+        'type' => 'electrification',
+        'date' => '1991-09-01',
+        'precision' => 'month',
+        'source_url' => 'https://fr.wikipedia.org/w/index.php?title=Ligne_Lyon_-_Grenoble&oldid=240861730',
+        'quote' => 'En septembre 1991, mise en service de l\'électrification en courant 25 kV 50 Hz de la section de ligne Grenoble - Gières permettant l\'amorce en gare de Gières-Campus de quelques trains pour Rives.',
+        'reason' => 'mise en service de l\'électrification de Grenoble à Gières en 25 kV 50 Hz, en septembre 1991 : la section Grenoble - Gières est alors la déviation de 1967',
+    ],
+    [
+        'line' => '909000',
+        'action' => 'add',
+        'type' => 'closure_passenger',
+        'date' => '1967-10-28',
+        'precision' => 'day',
+        'from' => 'Grenoble',
+        'to' => 'Grenoble Universités-Gières',
+        'source_url' => 'https://fr.wikipedia.org/w/index.php?title=Ligne_de_Grenoble_%C3%A0_Montm%C3%A9lian&oldid=239895345',
+        'quote' => 'une déviation de 8 km est mise en place peu après la gare de Grenoble jusqu\'à la gare de Gières [...] L\'ancienne ligne est devenue l\'embranchement de la Capuche.',
+        'reason' => 'les trains passent par la déviation (909903) dès son ouverture le 28 octobre 1967 ; l\'ancien tracé à travers Grenoble devient un embranchement de desserte',
+    ],
+    [
+        'line' => '909000',
+        'action' => 'add',
+        'type' => 'closure',
+        'date' => '1983-01-01',
+        'precision' => 'year',
+        'from' => 'Grenoble',
+        'to' => 'Grenoble Universités-Gières',
+        'source_url' => 'https://fr.wikipedia.org/w/index.php?title=Ligne_de_Grenoble_%C3%A0_Montm%C3%A9lian&oldid=239895345',
+        'quote' => 'Dépose immédiate de la voie 1, sur l\'ancien itinéraire, la voie 2 sera démontée début 1975, jusqu\'à Saint-Martin-d\'Hères, puis en 1983, pour le tronçon final, entre cette commune et Gières',
+        'reason' => 'dernière voie de l\'ancien tracé déposée jusqu\'à Gières en 1983 : plus aucune circulation de Grenoble à Gières par la ville (sans cette date, le moteur prenait la fermeture pour travaux de 2012 de Gières - Montmélian)',
+    ],
 ];
