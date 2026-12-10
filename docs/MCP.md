@@ -292,6 +292,9 @@ Renvoie `line`, `period`, `total` (nombre trouvé) et `events` : `id`, `date`, `
 `type`, `label`, `section` (« De - À » si l'événement ne touche qu'une portion), `text`,
 `text_lang`, `source`, `source_url`, `provider`.
 
+Un événement d'OpenHistoricalMap dont la citation reprend la source non commerciale par `source:url=` n'est jamais renvoyé
+(comme les faits de cette source) ; ni ici ni dans les dates servies par les autres outils.
+
 `opening`, `closure`, `reopening` concernent tous les trafics ; les variantes `_passenger` et
 `_freight` un seul service (une ligne fermée aux voyageurs mais ouverte au fret devient une ligne
 fret). `declassification` est un retrait juridique, sans preuve de dépose ; `dismantling` la dépose
@@ -1031,7 +1034,7 @@ Renvoie `line`, `pk` (étendue servie), `sources[]` (clé, licence, jeu, date de
 voie 1, les deux voies d'un même quai sur des rangées voisines ; `direction`, `max_speed_kmh`), `switches[]`, `signals[]` (`kind` : catégorie d'OpenStreetMap, `unknown` quand
 elle n'est pas dite ; `form`), `crossings[]` (`use` : `road` ou
 `pedestrian`), `buffer_stops[]` (heurtoirs, `track` : voie fermée), `milestones[]` (bornes kilométriques, `label` :
-inscription), `strip.speeds[]` (`tracks` : voies auxquelles la vitesse s'applique), `strip.gradients[]` (‰
+inscription), `strip.speeds[]` (`main_kmh` : vitesse des voies principales V1, V2, VU, celle de la bande ; `tracks` : voies auxquelles `kmh` s'applique), `strip.gradients[]` (‰
 dans le sens des PK croissants, `tracks` : voies auxquelles la déclivité s'applique), `coverage` (`total_m`, `rinf_m`, `osm_m`, `missing[]`), `counts` (nombre d'objets de chaque
 famille sur la portion, même filtrée par `kinds` : `kinds=operational_points` donne un aperçu léger d'une longue ligne avant
 d'en demander une portion), le bloc d'attribution et `vff_url`.

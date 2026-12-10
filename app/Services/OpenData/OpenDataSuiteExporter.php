@@ -19,7 +19,7 @@ use Illuminate\Support\Facades\DB;
  *
  * Même règle que OpenDataExporter : chaque donnée garde la clé de son fournisseur (colonne `source`, ou `*_source`),
  * seules les sources autorisées par OpenDataRights entrent, le reste est retiré et compté dans le OpenDataLedger sans
- * être nommé. Aucun texte rédigé n'est repris (ni extrait, ni citation, ni résumé, ni note) et aucune donnée
+ * être nommé. Aucun texte d'une source n'est repris (ni extrait, ni citation, ni résumé ; la phrase d'une étape de projet, écrite par VFF, est la seule exception) et aucune donnée
  * personnelle (auteur d'un article, titre d'une référence de presse, personne citée).
  *
  * Données d'un fichier versionné (matériel préservé avec son complément, projets, déclivités, redirections de lignes) : injectables
@@ -42,7 +42,7 @@ final class OpenDataSuiteExporter
     public const PROJECT_FIELDS = ['project_id', 'name', 'kind', 'regions', 'line_slugs', 'suspended', 'checked_on', 'source', 'licence'];
 
     public const PROJECT_STAGE_FIELDS = ['project_id', 'stage', 'stage_date', 'date_precision', 'done', 'source', 'licence', 'source_url',
-        'source_published', 'link_role'];
+        'source_published', 'link_role', 'note'];
 
     /**
      * Fournisseurs du registre dont un lien d'étape de projet n'est qu'une citation (presse, ministères, collectivités
@@ -295,11 +295,11 @@ final class OpenDataSuiteExporter
 
     /**
      * Projets ferroviaires et leurs étapes datées. Un projet (nom, type, régions) est un relevé de VFF. Une étape
-     * (nature, date, franchie ou prévue) est rédigée par VFF : si le domaine de son lien est un fournisseur libre du
+     * (nature, date, franchie ou prévue, phrase `note`) est rédigée par VFF, sa phrase aussi (texte de VFF, sous ODbL) : si le domaine de son lien est un fournisseur libre du
      * registre, elle lui est attribuée (`link_role` = source) ; si le lien vient de la presse, d'un ministère ou d'une
      * collectivité (domaine absent du registre, ou fournisseur de PROJECT_CITED_PROVIDERS), elle sort comme relevé de
      * VFF et le lien n'est qu'une citation (`link_role` = citation). Tout autre fournisseur (non commercial, accord,
-     * réutilisation interdite) retire l'étape. Ni résumé, ni note, ni libellé de la source, ni porteur de projet.
+     * réutilisation interdite) retire l'étape. Ni résumé du projet, ni libellé de la source, ni porteur de projet.
      *
      * @param  list<int>|null  $lineIds
      */
@@ -335,7 +335,8 @@ final class OpenDataSuiteExporter
                 $date = (string) ($stage['date'] ?? '');
                 $stages->row([$project['id'] ?? null, $stage['kind'] ?? null, $date, strlen($date) === 4 ? 'year' : (strlen($date) === 7 ? 'month' : 'day'),
                     ! empty($stage['done']) ? 'true' : 'false', $provider, $this->licence($provider), $url,
-                    is_array($stage['source'] ?? null) ? ($stage['source']['published'] ?? null) : null, $role]);
+                    is_array($stage['source'] ?? null) ? ($stage['source']['published'] ?? null) : null, $role,
+                    is_string($stage['note'] ?? null) ? $stage['note'] : null]);
             }
         }
         $ledger->count('projets.csv', $projects->close());

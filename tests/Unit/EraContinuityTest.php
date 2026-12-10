@@ -117,12 +117,36 @@ class EraContinuityTest extends TestCase
         $this->assertSame('1981-09-27', EraContinuity::junctionOpening([
             [317, '1856-01-01', false], [831, '1992-12-13', true], [831, '1981-09-27', true], [831, '1992-12-13', true],
         ]));
-        // Entre deux lignes classiques : la plus récente n'est qu'une borne trop ancienne (RER D).
+        // Courte section entre deux lignes classiques : la plus récente n'est qu'une borne trop ancienne (RER D).
         $this->assertNull(EraContinuity::junctionOpening([[30, '1846-06-20', false], [422, '1849-07-05', false]]));
+        // Ouvrage nommé « Raccordement… » (décision du 10/12/2026) : au plus tôt avec la plus récente.
+        $this->assertSame('1849-07-05', EraContinuity::junctionOpening([[30, '1846-06-20', false], [422, '1849-07-05', false]], namedJunction: true));
+        $this->assertNull(EraContinuity::junctionOpening([[30, '1846-06-20', false], [null, null, false]], namedJunction: true));
+        $this->assertNull(EraContinuity::junctionOpening([[30, '1846-06-20', false]], namedJunction: true));
         // Une extrémité ne touche aucune ligne datée, ou une seule extrémité : pas de date.
         $this->assertNull(EraContinuity::junctionOpening([[317, '1856-01-01', false], [null, null, false]]));
         $this->assertNull(EraContinuity::junctionOpening([[317, '1856-01-01', false], [831, null, true]]));
         $this->assertNull(EraContinuity::junctionOpening([[831, '1981-09-27', true]]));
+    }
+
+    public function test_sncf_operator_status_beats_an_ign_track_in_service_today_unless_handed_over(): void
+    {
+        foreach (['Neutralisée', 'Fermée', 'Déclassée non vendue', 'Retranchée (Plus utilisable)', 'Fermée avec maintien en place de la voie',
+            'Fermée et mise à disposition de tiers', 'Neutralisée et conservée pour les besoins de la Défense'] as $libelle) {
+            $this->assertTrue(EraContinuity::sncfClosesToday($libelle, true), $libelle);
+            $this->assertTrue(EraContinuity::sncfClosesToday($libelle, false), $libelle);
+        }
+        // Voie passée à un autre gestionnaire : l'IGN qui la voit en service dit vrai (RER A, RATP).
+        $this->assertFalse(EraContinuity::sncfClosesToday('Déclassée vendue', true));
+        $this->assertFalse(EraContinuity::sncfClosesToday('Transférée en voie de service', true));
+        $this->assertTrue(EraContinuity::sncfClosesToday('Déclassée vendue', false));
+        $this->assertTrue(EraContinuity::sncfClosesToday('Transférée en voie de service', false));
+        // Ligne où roule un train touristique : sa règle reste (676000, train du pays Cathare).
+        $this->assertFalse(EraContinuity::sncfClosesToday('Neutralisée', true, touristTrain: true));
+        $this->assertTrue(EraContinuity::sncfClosesToday('Neutralisée', false, touristTrain: true));
+        // Exploitée ou en travaux : jamais fermée.
+        $this->assertFalse(EraContinuity::sncfClosesToday('Exploitée', false));
+        $this->assertFalse(EraContinuity::sncfClosesToday('S9A3 - Ligne en travaux', false));
     }
 
     public function test_nearest_dated_point_is_found_beyond_the_first_ring_and_within_the_limit(): void

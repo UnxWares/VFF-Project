@@ -4,13 +4,14 @@
  * Valeurs de fiche d'une série lues à la main dans une source citée, quand ni Wikidata ni l'infobox de l'article ne les
  * donnent (App\Support\MaterialDateSupplements, appliquées par vff:import-materials à la place d'une valeur absente).
  *
- * Champs : `material` (élément Wikidata), `field` (`in_service_from`, `in_service_to`, `units_built` ou `builder`),
- * `value`, `basis` (ce que la date représente : livraison de la première unité, mise en service commerciale, retrait de la
+ * Champs : `material` (élément Wikidata), `field` (`in_service_from`, `in_service_to`, `units_built`, `builder` ou
+ * `electrification`), `value` (pour `electrification` : systèmes d'alimentation, libellé et élément Wikidata de chacun, comme
+ * les déclarations P930 de Wikidata), `basis` (ce que la date représente : livraison de la première unité, mise en service commerciale, retrait de la
  * dernière unité, radiation...), `source` (article Wikipédia, titre exact), `revid` (version lue, pour le permalien), `quote`
  * (citation exacte, tirets longs remplacés par un tiret simple) et, pour un article d'une autre édition que le français,
  * `lang` (`en`, `de`, `it` ou `nl` : le permalien de la fiche pointe alors sur cette édition ; absent = français).
  *
- * @return list<array{material: string, field: string, value: int|string, basis: string, source: string, revid: int|null, quote: string, lang?: string}>
+ * @return list<array{material: string, field: string, value: int|string|list<array{label: string, wikidata_id: string}>, basis: string, source: string, revid: int|null, quote: string, lang?: string}>
  */
 return [
     ['material' => 'Q7468057', 'field' => 'in_service_from', 'value' => 1999, 'basis' => 'mise en service', 'source' => 'Alstom Coradia', 'revid' => 240819839, 'quote' => 'Entre 1999 et 2005, 377 Coradia A TER ont été mis en service en France, en Allemagne et au Luxembourg'], // Alstom Coradia
@@ -34,6 +35,30 @@ return [
     ['material' => 'Q120253257', 'field' => 'in_service_from', 'value' => 2020, 'basis' => 'mise en service commerciale', 'source' => 'Regio 2N', 'revid' => 241123224, 'quote' => 'les Z 56600 sont progressivement mises en service, depuis le 17 février 2020'], // Z 56600 (Omneo Premium)
     ['material' => 'Q120252494', 'field' => 'in_service_from', 'value' => 2014, 'basis' => 'mise en service', 'source' => 'Regio 2N', 'revid' => 241518027, 'quote' => 'Mise en service = depuis 2014'], // Z 55500
     ['material' => 'Q432769', 'field' => 'in_service_from', 'value' => 2014, 'basis' => 'mise en service', 'source' => 'Régiolis', 'revid' => 241173492, 'quote' => 'Mise en service = Depuis 2014'], // Régiolis
+    ['material' => 'Q822918', 'field' => 'electrification', 'value' => [
+        ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
+        ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
+    ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 27500', 'revid' => 241011837, 'quote' => 'Alimentation = 1,5 kV CC / 25 kV 50 Hz'], // Z 27500
+    ['material' => 'Q2366763', 'field' => 'electrification', 'value' => [
+        ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
+        ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
+    ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 20500', 'revid' => 241676339, 'quote' => 'Alimentation = 1,5 kV continu / monophasé 25 kV 50 Hz'], // Z 20500
+    ['material' => 'Q2913447', 'field' => 'electrification', 'value' => [
+        ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
+        ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
+    ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 20900', 'revid' => 237033069, 'quote' => 'Alimentation = 1,5 kV CC / 25 kV 50 Hz'], // Z 20900
+    ['material' => 'Q849558', 'field' => 'electrification', 'value' => [
+        ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
+        ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
+    ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 21500', 'revid' => 239063434, 'quote' => 'Alimentation = Bicourant : 1,5 kV CC / monophasé 25 kV 50 Hz'], // Z 21500
+    ['material' => 'Q2628289', 'field' => 'electrification', 'value' => [
+        ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
+        ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
+    ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 22500', 'revid' => 242123107, 'quote' => 'Alimentation = 1,5 kV CC / 25 kV 50 Hz'], // Z 22500
+    ['material' => 'Q839113', 'field' => 'electrification', 'value' => [
+        ['label' => 'électrification ferroviaire 1500 V continu', 'wikidata_id' => 'Q21253457'],
+        ['label' => 'électrification ferroviaire 25 kV 50 Hz', 'wikidata_id' => 'Q106530439'],
+    ], 'basis' => 'alimentation (infobox, caractéristiques techniques)', 'source' => 'Z 24500', 'revid' => 241466763, 'quote' => 'Alimentation = Bicourant : 1,5 kV CC / monophasé 25 kV 50 Hz'], // Z 24500
     ['material' => 'Q839113', 'field' => 'in_service_from', 'value' => 2004, 'basis' => 'livraison de la première unité', 'source' => 'Z 24500', 'revid' => 241466763, 'quote' => 'des livraisons qui se sont étalées de 2004 à 2010'], // Z 24500
     ['material' => 'Q521281', 'field' => 'in_service_from', 'value' => 2007, 'basis' => 'début du service commercial', 'source' => 'B 82500', 'revid' => 240196239, 'quote' => 'depuis le mardi 9 octobre 2007'], // B 82500
     ['material' => 'Q2815066', 'field' => 'in_service_to', 'value' => 1961, 'basis' => 'retrait de la dernière unité', 'source' => '232 BT PLM 1 à 45', 'revid' => 234222016, 'quote' => 'Entre 1959 et 1961, les dernières locomotives de cette série sont retirées de la circulation'], // 232 BT PLM 1 à 45

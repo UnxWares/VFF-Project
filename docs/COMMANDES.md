@@ -573,7 +573,11 @@ et nettoyage `--no-single-axis`) sont arrivées les 21 et 22/11 ; leur docblock 
   ligne à l'écart sur plus de 150 m, sans la traverser, sans doubler la ligne), sinon par une courbe estimée
   « raccord-lisse » tangente aux deux voies, devant le bout, de rayon plausible, qui se rapproche toujours de l'autre
   ligne et ne croise ni une voie précise ni le dessin d'une ligne (refusée devant une voie précise en impasse). La
-  jonction tombe à 0 m ; ce sont les bouts que compte l'invariant `lines.junction_gap_lateral`.
+  jonction tombe à 0 m ; ce sont les bouts que compte l'invariant `lines.junction_gap_lateral`. La règle ne voit que les
+  bouts du tracé de référence : un bout que crée le découpage des ères (suite pas encore ouverte, comme 977000 en 1840
+  près de Viroflay-Rive-Gauche) est raccordé, ère par ère, par la règle 3 bis de `vff:build-shared-track` (mêmes
+  conditions, courbe tangente au bout posée sur le dessin de l'autre ligne). Un bout de la référence posé sur une ligne
+  que l'ère ne dessine pas encore est un terminus (RER B à Châtelet en 1980) : ni raccordé, ni compté.
 
 Ces règles ne s'appliquent au réseau qu'au prochain recalcul des lignes (scripts d'application des rapports d'agents, voir
 `REPRISE.md`).
@@ -849,7 +853,7 @@ cantonnement, SNCF Réseau ODbL), `profils` (profils en long mesurés, points, d
 et même `--date`, mêmes octets). Seules les sources autorisées par `database/data/source_rights.php` entrent
 (`App\Services\OpenData\OpenDataRights`) ; le reste est retiré ou remplacé par une donnée libre et compté (code des nouveaux jeux :
 `App\Services\OpenData\OpenDataSuiteExporter`, champs : `OpenDataDictionary`). Règles propres aux jeux récents : aucun
-texte rédigé ni donnée personnelle ; une étape de projet, rédigée par VFF, est attribuée au fournisseur libre du domaine de son lien,
+texte d'une source ni donnée personnelle ; une étape de projet, rédigée par VFF avec sa phrase (colonne `note`, texte de VFF sous ODbL), est attribuée au fournisseur libre du domaine de son lien,
 ou sort comme relevé de VFF quand le lien (presse, ministère, collectivité : domaine absent du registre ou `tiers-cites`)
 n'est qu'une citation (colonne `link_role`), et reste retirée sans lien ou pour toute autre source (non commerciale, accord) ; un ancien slug qui porte un préfixe de source non libre (`archeo-`) est retiré ; un profil en long
 mesuré sur un tracé non libre n'est publié ni en mesures ni en points.
@@ -898,4 +902,5 @@ Remplit le cache serveur (Valkey) des tuiles de la carte aux petits zooms (0 à 
 
 - `--era=` (répétable), `--max-zoom=6` (0 à 10), `--fields=map|all|both` (défaut `map`, ce que lit la carte du site), `--pause-ms=50` et `--statement-timeout=30` (débit borné), `--refresh` (recalcule aussi l'existant), `--dry-run` (compte, ne calcule rien).
 - Durée et place mesurées le 23/11/2026 : environ 0,2 à 0,5 s par tuile, 1 Mo gzip par ère (0,5 à 1,3), soit 2 à 3 minutes et une vingtaine de Mo pour `map` ; trois fois plus avec `both`.
-- À lancer à la main ou en dernière ligne de l'application du moteur (aucun cron) : `bin/php artisan vff:warm-tiles`. La clé contient la version des données (`map-data:version`, relue toutes les 60 s) : lancer après la dernière écriture.
+- À lancer à la main ou en dernière ligne de l'application du moteur (aucun cron) : `bin/php artisan vff:warm-tiles`. La clé contient la version des données de l'ère (`MapDataCache::eraVersions`, relue au lancement) : lancer après la dernière écriture. Une ère que le moteur n'a pas changée garde sa version et ses tuiles (comptées « déjà en cache »).
+- `vff:refresh-current-era` la lance lui-même après un recalcul, pour l'ère courante seule et jusqu'au zoom 8 (environ 300 tuiles, une à trois minutes).

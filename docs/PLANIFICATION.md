@@ -23,7 +23,10 @@ gares dont un événement est daté depuis le dernier passage :
    `vff:enrich-era-segments --line=…` (ligne par ligne), puis pour l'ère courante
    `vff:classify-lines`, `vff:check-consistency --fix` (non bloquant),
    `vff:build-station-eras`, `vff:build-shared-track`, `vff:build-network-graph`
-   (gares seules : seulement les gares et le graphe).
+   (gares seules : seulement les gares et le graphe) ;
+5. enfin `vff:warm-tiles --era=<courante> --max-zoom=8` : les tuiles de la carte de l'ère courante, dont la
+   version vient de changer, sont calculées avant la première visite. Les autres ères gardent leur version, donc
+   leurs tuiles (cache du serveur, de nginx et des navigateurs).
 
 Reconstruction complète en cours, la commande **reporte** (succès, fichier d'état
 inchangé, la fenêtre sera rattrapée au passage suivant) si :
@@ -71,8 +74,9 @@ dans le cache partagé, Valkey), ajoute sa sortie à `storage/logs/schedule.log`
 GlitchTip ou Bugsink si `SENTRY_LARAVEL_DSN` est renseigné. Le recalcul de l'ère courante a en plus
 `withoutOverlapping(180)`, le verrou `flock` des reconstructions et un fichier d'état.
 
-Ce qui n'a pas de tâche, et pourquoi : le cache de la carte (`map-data:version`) est relu toutes les 60 s
-depuis les dates de modification des tables, un recalcul le change tout seul ; les plans du site
+Ce qui n'a pas de tâche, et pourquoi : les versions du cache de la carte (`map-data:version`, et une par ère :
+`map-data:era-versions`) sont relues toutes les 60 s depuis les dates de modification et le nombre de lignes des
+tables, un recalcul les change tout seul (celles des ères passées ne bougent pas quand seule l'ère courante change) ; les plans du site
 (`sitemap:*`) ont leur propre durée de vie ; les sessions sont dans Valkey et expirent seules ; les
 livraisons de webhooks sont élaguées à chaque envoi ; il n'y a pas d'export GTFS quotidien ; les erreurs
 JavaScript du navigateur vont dans un journal tournant (12 mois), pas dans une table.

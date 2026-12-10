@@ -247,9 +247,10 @@ class GeoController extends Controller
     #[ApiResponse(404, "Ère inconnue (année qui n'est pas une décennie entre 1830 et 2030).")]
     public function stations(Request $request, int $year): Response
     {
-        abort_unless(Era::where('year', $year)->exists(), 404);
+        $version = $this->cache->stationsVersion($year);
+        abort_if($version === null, 404);
 
-        return $this->cache->json($request, "stations:{$year}", fn (): array => $this->exporter->stationsAsGeoJson($year));
+        return $this->cache->json($request, "stations:{$year}", fn (): array => $this->exporter->stationsAsGeoJson($year), $version);
     }
 
     /**
@@ -347,10 +348,13 @@ class GeoController extends Controller
      * au zoom 13, 0,3 m Web Mercator au zoom 14, soit 0,2 m sur le terrain).
      *
      * **Cache** : la réponse porte un `ETag` (requête conditionnelle `If-None-Match`
-     * → 304 tant que les données n'ont pas changé) et arrive compressée (gzip) si
-     * le client l'accepte. `Cache-Control` vaut un jour quand l'adresse porte un
-     * paramètre `v` (version des données, comme le fait la carte VFF), une minute
-     * sinon.
+     * → 304 tant que les données de l'ère n'ont pas changé) et arrive compressée (gzip)
+     * si le client l'accepte. Chaque ère a sa version des données : un recalcul de
+     * l'ère courante ne change ni l'`ETag` ni la version des ères passées.
+     * `Cache-Control` vaut un an, immuable (`immutable`), quand l'adresse porte la
+     * version actuelle des données de l'ère (`v`, comme le fait la carte VFF : elle la
+     * lit dans les props `eras[].tiles_version` de la page `/maps`) ; un jour pour une
+     * autre valeur de `v` ; une minute sans `v`.
      *
      * **Tuile allégée** (`fields=map`) : seulement les propriétés que lit la carte du site
      * (`line_slug`, `line_name`, `line_code`, `is_lgv`, `is_threatened`, `network`,
@@ -397,7 +401,9 @@ class GeoController extends Controller
         // Tuile hors de la grille XYZ (ou zoom > 14) : elle n'existe pas. Sans ce
         // contrôle, ST_TileEnvelope lève « Invalid tile x value » (HTTP 500).
         abort_unless(MapTiles::onGrid($z, $x, $y), 404);
-        abort_unless(Era::where('year', $year)->exists(), 404);
+        // Version des données de l'ère (cache) : sert aussi à savoir si l'ère existe, sans lire la base.
+        $version = $this->cache->eraVersion($year);
+        abort_if($version === null, 404);
         $fields = $request->fields();
 
         return $this->cache->tile(
@@ -405,6 +411,7 @@ class GeoController extends Controller
             "lines:{$year}:{$z}:{$x}:{$y}{$fields->cacheSuffix()}",
             $z,
             fn (): string => $this->exporter->linesAsMvt($year, $z, $x, $y, $fields),
+            $version,
         );
     }
 }

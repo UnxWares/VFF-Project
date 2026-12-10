@@ -7,6 +7,7 @@
         SERVICE_KINDS,
         axisLabel,
         bandCells,
+        bandSpeeds,
         centerScroll,
         clusterMarks,
         flattenRanges,
@@ -668,7 +669,7 @@
     // marquée (moyenne pondérée des déclivités, plus petite et plus grande vitesse).
     const permille = (v) => formatPermille(v, lang);
     // Bande sans chevauchement (voies principales d'abord) : cases, curseur.
-    const speedBand = $derived(flattenRanges(data.strip.speeds));
+    const speedBand = $derived(flattenRanges(bandSpeeds(data.strip.speeds)));
     const gradientBand = $derived(flattenRanges(data.strip.gradients));
     // Largeur lisible d'une case : de quoi écrire « 140 » ou « ≈ -12,5 ».
     function cells(ranges, text, minPx, value) {

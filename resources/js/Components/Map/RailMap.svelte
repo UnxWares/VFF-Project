@@ -105,6 +105,8 @@
     import { createLongPress } from '$lib/placeHistory.js';
     import { STATIONS_MIN_ZOOM, noStations, stationsToLoad } from '$lib/mapStations.js';
     import { tileUrl, tilesCovering } from '$lib/eraPlayback.js';
+    // Version des données de chaque époque dans l'adresse des tuiles et des gares (`?v=`).
+    import { compareVersionFor, versionFor, versionParam } from '$lib/eraVersions.js';
     // Rideau de comparaison : deux époques sur la même carte, découpées de part et d'autre.
     import {
         CLIP_END_ID,
@@ -151,6 +153,12 @@
         // Cache-bust : si on passe un timestamp, il est ajouté en query sur les
         // URLs MVT/GeoJSON pour forcer le rafraîchissement après un import.
         dataVersion = null,
+        // Versions des données par époque ({ [année]: { tiles, stations } }, lib/eraVersions.js) : prioritaires
+        // sur dataVersion pour les tracés, les gares et la comparaison. Une époque que rien n'a changé garde
+        // ses adresses, donc les tuiles gardées par le navigateur.
+        eraVersions = null,
+        // Version des données de toutes les époques (tuiles de la vue « Toutes les époques »), repli sur dataVersion.
+        stackVersion = null,
         // Callback appelé au clic sur une ligne. Si fourni, on N'affiche PAS la
         // popup par défaut (le parent gère le rendu via un drawer custom).
         onLineClick = null,
@@ -498,20 +506,23 @@
     // Tuiles allégées (`fields=map`) : seulement les propriétés que lisent les couches, les filtres de la
     // légende et le clic ci-dessous (App\Enums\TileFields::MAP_PROPERTIES). Une propriété lue ici doit y figurer.
     function tilesUrlForEra(year) {
-        const version = dataVersion ? `&v=${dataVersion}` : '';
+        const version = versionParam(versionFor(eraVersions, year, 'tiles', dataVersion), '&');
         return `${window.location.origin}${TILES_BASE}/${year}/tiles/{z}/{x}/{y}.mvt?fields=map${version}`;
     }
 
     function compareTilesUrl(from, to) {
-        return `${window.location.origin}${TILES_BASE}/${from}/compare/${to}/tiles/{z}/{x}/{y}.mvt${bustParam()}`;
+        const version = versionParam(compareVersionFor(eraVersions, from, to, dataVersion));
+        return `${window.location.origin}${TILES_BASE}/${from}/compare/${to}/tiles/{z}/{x}/{y}.mvt${version}`;
     }
 
     function stackTilesUrl() {
-        return `${window.location.origin}${TILES_BASE}/stacked/tiles/{z}/{x}/{y}.mvt${bustParam()}`;
+        const version = versionParam(stackVersion ?? dataVersion);
+        return `${window.location.origin}${TILES_BASE}/stacked/tiles/{z}/{x}/{y}.mvt${version}`;
     }
 
     function stationsUrlForEra(year) {
-        return `${TILES_BASE}/${year}/stations.geojson${bustParam()}`;
+        const version = versionParam(versionFor(eraVersions, year, 'stations', dataVersion));
+        return `${TILES_BASE}/${year}/stations.geojson${version}`;
     }
 
     // Dernier fichier des gares posé sur la source `vff-stations` (adresse), null tant qu'aucun.
@@ -1275,10 +1286,11 @@
     // Réactif : ère, vue, réglage ou préférences changés → teinte du fond mise à jour.
     $effect(() => applyTint(tintSettings, reducedMotion.current));
 
-    // Réactif : changement d'époque OU de dataVersion → fade + swap des sources
+    // Réactif : changement d'époque OU de version des données → fade + swap des sources
     $effect(() => {
-        // Touche les deux props pour que Svelte tracke leur dépendance.
+        // Touche les props pour que Svelte tracke leur dépendance.
         dataVersion;
+        eraVersions;
         fadeAndSwap(era);
     });
 

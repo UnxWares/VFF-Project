@@ -70,12 +70,13 @@ class JunctionRepairTest extends TestCase
         return $this->part($source, [$pts], [], 'connector');
     }
 
-    private function repair(bool $straight = false): array
+    /** @param  list<array{id: int, lon: ?float, lat: ?float, radius_m: ?float}>  $excluded  voies écartées à la main pour la ligne */
+    private function repair(bool $straight = false, array $excluded = []): array
     {
         (new TraceConflation)->preparePool();
         $r = new JunctionRepair;
         $r->debug = (bool) getenv('JR_DEBUG');
-        $out = $straight ? $r->fillStraightHoles($this->line->id) : $r->repair($this->line->id);
+        $out = $straight ? $r->fillStraightHoles($this->line->id) : $r->repair($this->line->id, $excluded);
         if ($r->debug) {
             fwrite(STDERR, json_encode($r->log)."\n");
         }
@@ -252,6 +253,86 @@ class JunctionRepairTest extends TestCase
     {
         [, $stats] = $this->holeOnOtherDrawing([[1000, 0], [1020, 0.6], [1040, 2.5], [1060, 6.2], [1080, 10]], 1000);
         $this->assertSame(0, $stats['hole_on_drawing']);
+    }
+
+    /**
+     * Règle 2 bis et retraits à la main : deux voies parallèles à 10 m qui se chevauchent sur 10 m sans se toucher ; la
+     * ligne a écarté à la main le bout de chacune (crochets) et s'arrête de part et d'autre. L'autre ligne L garde un
+     * dessin qui descend la voie est jusqu'au bout du crochet, saute sur la voie ouest par un raccord droit puis la suit
+     * ($curve faux), ou passe d'une voie à l'autre par une courbe estimée ($curve vrai). Gare de Domfront, 25/11/2026 :
+     * 436000, refaite la première, reprenait dans l'ancien dessin de 437000 les deux crochets qu'on lui retire.
+     *
+     * @return array{0: Line, 1: list<array{id: int, lon: ?float, lat: ?float, radius_m: ?float}>}
+     */
+    private function hooksOnOtherDrawing(bool $curve): array
+    {
+        $other = Line::factory()->create(['code' => '437000', 'gauge_mm_default' => 1435]);
+        $east = $this->trace($other, 'osm', [[0, 0], [1060, 0]]);
+        $west = $this->trace($other, 'osm', [[1050, 10], [2000, 10]]);
+        if ($curve) {
+            $this->part('osm', [[[0, 0], [1000, 0]], [[1100, 10], [2000, 10]]], [$east, $west], null, $other);
+            $this->part('osm', [[[1000, 0], [1025, 0.6], [1050, 5], [1075, 9.4], [1100, 10]]], [], JunctionRepair::SMOOTHED, $other);
+        } else {
+            $this->part('osm', [[[0, 0], [1060, 0]], [[1050, 10], [2000, 10]]], [$east, $west], null, $other);
+            $this->part('osm', [[[1060, 0], [1050, 10]]], [], 'connector', $other);
+        }
+        $this->part('archeoferroviaire', [[[0, 0], [1000, 0]], [[1100, 10], [2000, 10]]], [], 'osm');
+        // Bout de la voie est à moins de 60 m de son extrémité (x de 1 000 à 1 060) ; bout de la voie ouest dans un disque de
+        // 60 m (x de 1 050 à 1 100) qui couvre aussi la voie est de x = 981 à 1 099. La provenance d'un morceau compte
+        // toutes ses voies (ici les deux) : seule sa géométrie dit s'il longe la portion écartée.
+        $cut = function (int $id, float $x, float $y, float $r): array {
+            $p = DB::selectOne('SELECT ST_X(p) AS lon, ST_Y(p) AS lat FROM (SELECT ST_Transform(ST_SetSRID(ST_MakePoint(?, ?), 2154), 4326) AS p) t',
+                [self::X0 + $x, self::Y0 + $y]);
+
+            return ['id' => $id, 'lon' => (float) $p->lon, 'lat' => (float) $p->lat, 'radius_m' => $r];
+        };
+
+        return [$other, [$cut($east, 1060, 0, 60), $cut($west, 1040, 10, 60)]];
+    }
+
+    /**
+     * Longueur (m) du dessin de la ligne le long des bouts de voie écartés (à 0,5 m près), hors des 30 et 45 m où une
+     * courbe qui part tangente à la voie la longe encore.
+     */
+    private function onRemovedHooks(): float
+    {
+        return (float) DB::selectOne(<<<'SQL'
+            WITH h AS (SELECT ST_Collect(ST_GeomFromText(:e, 2154), ST_GeomFromText(:w, 2154)) AS g)
+            SELECT COALESCE(SUM(ST_Length(ST_Intersection(ST_Transform(p.geom, 2154), ST_Buffer(h.g, 0.5)))), 0) AS m
+            FROM line_reference_parts p, h WHERE p.line_id = :line
+            SQL, ['e' => $this->wkt([[1030, 0], [1060, 0]]), 'w' => $this->wkt([[1050, 10], [1070, 10]]), 'line' => $this->line->id])->m;
+    }
+
+    public function test_hole_on_another_line_drawing_over_tracks_removed_by_hand_is_taken_without_the_removal(): void
+    {
+        // Témoin : sans retrait, la règle 2 bis prend bien ce dessin, crochets et raccord droit compris.
+        [$other] = $this->hooksOnOtherDrawing(false);
+        $stats = $this->repair();
+
+        $this->assertSame(1, $stats['hole_on_drawing']);
+        $this->assertGreaterThan(49, $this->onRemovedHooks());
+        $this->assertLessThan(0.01, $this->gapToOther($other));
+    }
+
+    public function test_hole_on_another_line_drawing_never_brings_back_tracks_removed_by_hand(): void
+    {
+        [, $excluded] = $this->hooksOnOtherDrawing(false);
+        $stats = $this->repair(false, $excluded);
+
+        $this->assertSame(0, $stats['hole_on_drawing']);
+        $this->assertLessThan(1, $this->onRemovedHooks());
+    }
+
+    public function test_hole_on_another_line_drawing_is_still_taken_away_from_the_tracks_removed_by_hand(): void
+    {
+        // La courbe estimée de L ne vient d'aucune voie, même là où elle part tangente à la voie est ; ses morceaux précis
+        // s'arrêtent au bord des portions écartées (la voie est de L entre dans le disque de la voie ouest, à 10 m d'elle).
+        [$other, $excluded] = $this->hooksOnOtherDrawing(true);
+        $stats = $this->repair(false, $excluded);
+
+        $this->assertSame(1, $stats['hole_on_drawing']);
+        $this->assertSame(0, $stats['hole_smoothed']);
+        $this->assertLessThan(0.01, $this->gapToOther($other));
     }
 
     public function test_straight_fill_never_changes_track_but_the_repair_after_single_axis_may(): void

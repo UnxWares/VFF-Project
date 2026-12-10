@@ -13,7 +13,8 @@ use Illuminate\Support\Facades\DB;
  *     tracé de la ligne : en entier, ou seulement sa portion à moins de `radius_m` mètres du point `near` (lon, lat),
  *     pour retirer un bout de voie (crochet d'aiguillage) sans perdre le reste. Elle n'est ni prise comme tracé
  *     rattaché, ni proposée à cette ligne par le recalage et la continuité (pool de géométries modifié le temps de la
- *     ligne, remis ensuite) : le moteur refait le tracé et ses raccords sans elle. Les autres lignes la gardent ;
+ *     ligne, remis ensuite), ni reprise par le dessin d'une autre ligne qui la parcourt (règle 2 bis de
+ *     JunctionRepair) : le moteur refait le tracé et ses raccords sans elle. Les autres lignes la gardent ;
  *   - « fragment » : à la fin de la construction (après le nettoyage final, avant l'arrondi), la polyligne du tracé de
  *     la ligne qui passe à moins de FRAGMENT_TOL_M du point `at` (lon, lat) et mesure au plus `max_m` mètres est
  *     retirée. Désignée par sa position, pas par un identifiant de line_reference_parts (qui change à chaque calcul).

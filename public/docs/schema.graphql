@@ -5424,6 +5424,9 @@ type TrackLayoutSpeed {
   "Vitesse maximale, en km/h."
   kmh: Int!
 
+  "Vitesse maximale des voies principales (V1, V2, voie unique), en km/h : celle que montre la bande du schéma. Null quand aucune voie principale n'a de vitesse déclarée (la bande retombe alors sur `kmh`)."
+  main_kmh: Int
+
   "Voies auxquelles cette vitesse s'applique (références courtes : V1, V2…), null quand la source ne le dit pas."
   tracks: [String!]
 

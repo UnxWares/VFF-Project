@@ -55,8 +55,9 @@ class EventCorrectionsCommandTest extends TestCase
 
         $this->artisan('vff:apply-event-corrections')->expectsOutputToContain('1 correction(s) traitée(s).')->assertSuccessful();
 
+        // Portion résolue dans le même passage (ici sans tracé : non résolue).
         $event = DB::table('line_events')->where('source', 'manual')->first();
-        $this->assertSame([$this->line->id, 'reopening', '1985-06-29', 'month', 'high', 'pending', 'Auray', 'Quiberon'],
+        $this->assertSame([$this->line->id, 'reopening', '1985-06-29', 'month', 'high', 'unresolved', 'Auray', 'Quiberon'],
             [$event->line_id, $event->type, $event->event_date, $event->date_precision, $event->confidence, $event->section_resolution, $event->section_from, $event->section_to]);
         // Élision devant voyelle (« d'Auray »), tirets longs et doubles remplacés.
         $this->assertSame("Réouverture d'Auray à Quiberon (correction sourcée : desserte estivale - relancée)", $event->description);
@@ -86,12 +87,38 @@ class EventCorrectionsCommandTest extends TestCase
         $this->artisan('vff:apply-event-corrections')->assertSuccessful();
         $this->assertSame('resolved', DB::table('line_events')->value('section_resolution'));
 
-        // …une autre portion est un AUTRE ajout : l'ancien est supprimé, le nouveau est à résoudre.
+        // …une autre portion est un AUTRE ajout : l'ancien est supprimé, le nouveau est résolu (ici sans tracé).
         $this->useDataFile('line_event_corrections.php', [$this->add(['to' => 'Plouharnel'])]);
         $this->artisan('vff:apply-event-corrections')->assertSuccessful();
         $rows = DB::table('line_events')->get();
         $this->assertCount(1, $rows);
-        $this->assertSame(['Plouharnel', 'pending', null], [$rows[0]->section_to, $rows[0]->section_resolution, $rows[0]->section_length_m]);
+        $this->assertSame(['Plouharnel', 'unresolved', null], [$rows[0]->section_to, $rows[0]->section_resolution, $rows[0]->section_length_m]);
+    }
+
+    public function test_events_added_or_left_pending_get_their_portion_resolved_by_the_run(): void
+    {
+        // 23 au 25/11/2026 : 262 ajouts lancés seuls restés « pending », que le moteur ignore (Lyon -
+        // Bourgoin absente de toutes les ères). La commande résout la portion des lignes qu'elle corrige.
+        $geom = "ST_GeomFromText('MULTILINESTRING((-2.99 47.67, -3.12 47.48))', 4326)";
+        DB::table('line_reference_geometries')->insert(['line_id' => $this->line->id, 'length_m' => 25_000, 'sources' => '[]',
+            'geom' => DB::raw($geom), 'created_at' => now(), 'updated_at' => now()]);
+        $opening = $this->add(['type' => 'opening', 'date' => '1882-07-24', 'from' => null, 'to' => null]);
+        $this->useDataFile('line_event_corrections.php', [$opening]);
+
+        // --no-resolve : laissé en attente (résolution groupée ensuite)…
+        $this->artisan('vff:apply-event-corrections', ['--no-resolve' => true])->assertSuccessful();
+        $this->assertSame('pending', DB::table('line_events')->value('section_resolution'));
+
+        // …et le passage suivant résout aussi ce qui était resté en attente, sans rien réécrire ensuite.
+        $this->artisan('vff:apply-event-corrections')->expectsOutputToContain('Portions résolues sur 1 ligne(s) : whole_line 1.')->assertSuccessful();
+        $this->assertSame('whole_line', DB::table('line_events')->value('section_resolution'));
+        $this->artisan('vff:apply-event-corrections')->expectsOutputToContain('Aucune portion en attente.')->assertSuccessful();
+
+        // Un nouvel ajout est résolu dans le même passage ; à blanc, rien n'est résolu.
+        $this->useDataFile('line_event_corrections.php', [$opening, $this->add(['type' => 'closure_passenger', 'date' => '1939-05-15', 'from' => null, 'to' => null])]);
+        $this->artisan('vff:apply-event-corrections', ['--dry-run' => true])->doesntExpectOutputToContain('Portions résolues')->assertSuccessful();
+        $this->artisan('vff:apply-event-corrections')->assertSuccessful();
+        $this->assertSame([], DB::table('line_events')->whereIn('section_resolution', ['pending'])->orWhereNull('section_resolution')->pluck('id')->all());
     }
 
     public function test_neutralize_turns_a_false_closure_into_an_other_event(): void
@@ -129,7 +156,8 @@ class EventCorrectionsCommandTest extends TestCase
         ];
         $this->useDataFile('line_event_corrections.php', [$correction]);
 
-        $this->artisan('vff:apply-event-corrections')->expectsOutputToContain('déplacé (1)')->assertSuccessful();
+        // (--no-resolve : la portion et la note posées par la correction, avant toute résolution.)
+        $this->artisan('vff:apply-event-corrections', ['--no-resolve' => true])->expectsOutputToContain('déplacé (1)')->assertSuccessful();
         /** @var \stdClass $event */
         $event = DB::table('line_events')->find($id);
         $this->assertSame(['Calais', 'Marquise', 280_000, 296_000, 'pending', null],
@@ -137,13 +165,13 @@ class EventCorrectionsCommandTest extends TestCase
         $this->assertSame('Portion corrigée : seule la section Calais - Marquise ferme', $event->section_resolution_note);
 
         // Deuxième passage : l'événement (désormais au départ de Calais) est retrouvé, rien à faire.
-        $this->artisan('vff:apply-event-corrections')->expectsOutputToContain('déjà appliqué')->assertSuccessful();
+        $this->artisan('vff:apply-event-corrections', ['--no-resolve' => true])->expectsOutputToContain('déjà appliqué')->assertSuccessful();
 
         // Réimport de la source (800000, 2022) : portion gardée, mais note « Portion non précisée » et
         // « unresolved » remis, que le résolveur ne retente jamais : la correction est rejouée.
         DB::table('line_events')->where('id', $id)->update(['section_resolution' => 'unresolved',
             'section_resolution_note' => 'Portion non précisée par la source (réouverture sans portion explicite)']);
-        $this->artisan('vff:apply-event-corrections')->expectsOutputToContain('déplacé (1)')->assertSuccessful();
+        $this->artisan('vff:apply-event-corrections', ['--no-resolve' => true])->expectsOutputToContain('déplacé (1)')->assertSuccessful();
         $this->assertSame(['pending', 'Portion corrigée : seule la section Calais - Marquise ferme'],
             [DB::table('line_events')->where('id', $id)->value('section_resolution'), DB::table('line_events')->where('id', $id)->value('section_resolution_note')]);
 
@@ -174,7 +202,7 @@ class EventCorrectionsCommandTest extends TestCase
         $this->artisan('vff:apply-event-corrections')->expectsOutputToContain('redaté (1)')->assertSuccessful();
         /** @var \stdClass $event */
         $event = DB::table('line_events')->find($id);
-        $this->assertSame(['2021-06-28', 'day', 'Auray', 'pending', null, 'https://fr.wikipedia.org/w/index.php?title=X&oldid=1'],
+        $this->assertSame(['2021-06-28', 'day', 'Auray', 'unresolved', null, 'https://fr.wikipedia.org/w/index.php?title=X&oldid=1'],
             [substr((string) $event->event_date, 0, 10), $event->date_precision, $event->section_to, $event->section_resolution, $event->section_length_m, $event->source_url]);
         $this->assertSame("Exploitation associative : Train de Test, train touristique entre Pontivy et Auray, depuis le 28 juin 2021 (d'après article Wikipédia de l'exploitation) ; aussi nommé « T ». Sources : Wikidata.", $event->description);
         $this->assertSame('1990-01-01', substr((string) DB::table('line_events')->where('id', $other)->value('event_date'), 0, 10), 'un autre événement de départ différent reste intact');

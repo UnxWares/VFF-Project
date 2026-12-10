@@ -273,7 +273,7 @@ final class CommuneSheet
             FROM commune_contours c
             JOIN line_events le ON le.section_geom && c.geom AND ST_Intersects(le.section_geom, c.geom)
             WHERE c.code_insee = ? AND le.type IN ({$types}) AND le.event_date IS NOT NULL AND le.line_id = ANY(?::bigint[])
-              AND {$this->nonCommercial->sqlKept('line_events', 'le.source', 'le.source_url')}
+              AND {$this->nonCommercial->sqlKept('line_events', 'le.source', 'le.source_url', 'le.source_quote')}
               AND ST_Length(ST_Intersection(le.section_geom, ST_MakeValid(c.geom))::geography) >= ?
             ORDER BY le.event_date, le.id
         SQL, [$insee, '{'.implode(',', $lineIds).'}', self::MIN_EVENT_M]);

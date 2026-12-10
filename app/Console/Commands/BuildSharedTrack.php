@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Services\JunctionRepair;
+use App\Services\TraceConflation;
 use App\Support\JunctionCurve;
 use App\Support\Lgv;
 use App\Support\TrackPriority;
@@ -60,6 +61,14 @@ use Illuminate\Support\Facades\DB;
  *      exactement SUR son dessin : raccord en biseau jusqu'au point le plus
  *      proche (ST_ClosestPoint), ou bout qui dépasse coupé au contact. Les
  *      autres bouts (heurtoir, terminus le long d'une autre ligne) restent.
+ *   3 bis. Jonction latérale aux coupes d'ère (lateral) : bout dessiné en service arrêté là où l'ère coupe la ligne (son
+ *      tracé de référence continue devant lui : suite pas encore ouverte, ou plus dessinée), presque parallèle à la voie
+ *      traversante d'une autre ligne en service, à JOIN_MIN_M - JunctionRepair::LATERAL_MAX_M, dans une gare desservie
+ *      par les deux lignes (977000 en 1840 à Viroflay, arrêtée à 26,5 m de 420000) : mêmes conditions que la règle 11 de
+ *      vff:build-line-references (écartements, niveaux tunnel et surface), qui ne voit que les bouts du tracé de
+ *      référence. Raccordé au dessin de l'autre ligne par une courbe tangente au bout (JunctionCurve::lateral), posée
+ *      devant lui, qui ne croise aucune autre voie dessinée ; sinon laissé tel quel. Un bout de la référence posé sur
+ *      une autre ligne absente à cette ère (RER B à Châtelet en 1980) est un terminus : laissé tel quel.
  *   4. Lissage (smooth) : bout de jonction (posé sur le dessin d'une autre ligne) qui y arrive en coude, en
  *      crochet ou en biseau (cassure > JunctionCurve::COUDE_DEG sur les 120 derniers m, ou arrivée >
  *      JunctionCurve::ARRIVAL_DEG) : remplacé par une courbe tangente à la branche EN AMONT du coude (son cap, pas la
@@ -167,8 +176,8 @@ class BuildSharedTrack extends Command
             $total['rows'] += $stats->rows;
             $total['hidden'] += $stats->hidden;
             $total['km'] += $stats->km;
-            $this->line(sprintf('  %d : %d portions recouvertes (%d entièrement), %.1f km masqués ; continuité : %d morceaux masqués (%.1f km), %d approches dessinées jusqu\'au contact (dont %d suites masquées que rien ne dessine), %d raccords de dessin ; contact à 0 m : %d raccords, %d bouts coupés ; lissage : %d arrivées lissées, %d laissées (%.0f s)',
-                $era->year, $stats->rows, $stats->hidden, $stats->km, $stats->fragments, $stats->fragments_km, $stats->approaches, $stats->orphans, $stats->joins, $stats->contacts, $stats->trims, $stats->smoothed, $stats->unsmoothed, microtime(true) - $started));
+            $this->line(sprintf('  %d : %d portions recouvertes (%d entièrement), %.1f km masqués ; continuité : %d morceaux masqués (%.1f km), %d approches dessinées jusqu\'au contact (dont %d suites masquées que rien ne dessine), %d raccords de dessin ; contact à 0 m : %d raccords, %d bouts coupés, %d jonctions latérales aux coupes d\'ère ; lissage : %d arrivées lissées, %d laissées (%.0f s)',
+                $era->year, $stats->rows, $stats->hidden, $stats->km, $stats->fragments, $stats->fragments_km, $stats->approaches, $stats->orphans, $stats->joins, $stats->contacts, $stats->trims, $stats->laterals, $stats->smoothed, $stats->unsmoothed, microtime(true) - $started));
         }
         $this->info(sprintf('Voies partagées : %d portions recouvertes, %d entièrement, %.0f km masqués sur %d ère(s).',
             $total['rows'], $total['hidden'], $total['km'], $eras->count()));
@@ -271,7 +280,7 @@ class BuildSharedTrack extends Command
      * Continuité du dessin (cf. docblock) : morceaux dessinés coincés entre des parties masquées
      * (règle 1, deux passes), puis raccords de dessin des bouts qui s'arrêtent à côté de la voie (règle 2).
      *
-     * @return array{fragments: int, fragments_km: float, approaches: int, orphans: int, joins: int, contacts: int, trims: int, smoothed: int, unsmoothed: int}
+     * @return array{fragments: int, fragments_km: float, approaches: int, orphans: int, joins: int, contacts: int, trims: int, laterals: int, smoothed: int, unsmoothed: int}
      */
     private function continuity(int $eraId): array
     {
@@ -488,11 +497,11 @@ class BuildSharedTrack extends Command
      * Deux passes (une cible coupée dans la même passe est revue). Une portion sans entrée en reçoit une :
      * covered_geom vide, covering_ids = portion(s) rejointe(s) (le raccord devient caduc si elles changent).
      *
-     * @return array{contacts: int, trims: int, smoothed: int, unsmoothed: int}
+     * @return array{contacts: int, trims: int, laterals: int, smoothed: int, unsmoothed: int}
      */
     private function contact(): array
     {
-        $out = ['contacts' => 0, 'trims' => 0];
+        $out = ['contacts' => 0, 'trims' => 0, 'laterals' => 0];
         $this->pieces();
         DB::statement('DROP TABLE IF EXISTS pg_temp.tp_ad');
         DB::statement(<<<'SQL'
@@ -509,6 +518,8 @@ class BuildSharedTrack extends Command
 
         /** @var array<int, array<int, int>> $targets sid => portions rejointes */
         $targets = [];
+        // Règle 3 bis, avant les passes : bouts arrêtés à côté de la voie traversante d'une autre ligne à une coupe d'ère.
+        $out['laterals'] = $this->lateral($targets);
         // Deux passes, puis le lissage (règle 4), puis une passe pour les bouts voisins d'une courbe nouvelle.
         $smoothed = false;
         for ($pass = 0; $pass < 3; $pass++) {
@@ -717,17 +728,7 @@ class BuildSharedTrack extends Command
         $done = [];
         $round = 0;
         do {
-            $this->singleLines();
-            DB::statement('DROP TABLE IF EXISTS pg_temp.tp_ch');
-            DB::statement(<<<'SQL'
-                CREATE TEMP TABLE tp_ch AS
-                SELECT row_number() OVER () AS cid, t.line_id, d.geom AS g
-                FROM (SELECT line_id, ST_LineMerge(ST_Collect(g)) AS m FROM tp_ad GROUP BY line_id) t, LATERAL ST_Dump(t.m) d
-                WHERE ST_Length(d.geom) > 0.05
-                SQL);
-            DB::statement('CREATE INDEX ON tp_ch USING gist (g)');
-            DB::statement('CREATE INDEX ON tp_ch (line_id)');
-            DB::statement('ANALYZE tp_ch');
+            $this->chains();
             $ends = DB::select(<<<'SQL'
                 WITH e AS (
                     SELECT c.cid, c.line_id, c.g, ST_Length(c.g) AS len, x.k, x.p
@@ -800,14 +801,163 @@ class BuildSharedTrack extends Command
     }
 
     /**
+     * Règle 3 bis (cf. docblock) : bout dessiné en service arrêté par une COUPE D'ÈRE (le tracé de référence de la ligne
+     * continue devant lui, mais la suite n'est pas encore ouverte ou n'est plus dessinée à cette ère) à côté de la voie
+     * traversante d'une autre ligne en service : mêmes conditions que la règle 11 de vff:build-line-references
+     * (JunctionRepair::lateralCheck), qui ne voit que les bouts du tracé de référence, et que l'invariant
+     * lines.junction_gap_lateral. Raccordé au dessin de l'autre ligne par une courbe tangente (JunctionCurve::lateral),
+     * posée devant le bout, qui ne croise aucune autre voie dessinée (contrôles de smoothEnd). Jusqu'à trois tours (une
+     * ligne modifiée n'est revue qu'au tour suivant, sur son nouveau dessin).
+     *
+     * @param  array<int, array<int, int>>  $targets  sid => portions rejointes (complété)
+     */
+    private function lateral(array &$targets): int
+    {
+        $n = 0;
+        $done = [];
+        $round = 0;
+        do {
+            $this->chains();
+            $touched = [];
+            $deferred = 0;
+            foreach ($this->lateralEnds() as $e) {
+                $key = $e->line_id.':'.$e->cid.':'.$e->k;
+                if (isset($done[$key])) {
+                    continue;
+                }
+                if (isset($touched[$e->line_id]) || isset($touched[$e->oline])) {
+                    $deferred++;
+
+                    continue;
+                }
+                $done[$key] = true;
+                $rTarget = JunctionRepair::minRadius($e->network, $e->gauge !== null ? (int) $e->gauge : null);
+                if ($this->smoothEnd($e, self::coords($e->a), self::coords($e->w), $rTarget, min($rTarget, self::SMOOTH_FLOOR_M), $targets, lateral: true)) {
+                    $touched[$e->line_id] = true;
+                    $n++;
+                }
+            }
+            DB::statement('ANALYZE tp_ad');
+        } while ($deferred > 0 && ++$round < 3);
+        DB::statement('DROP TABLE IF EXISTS pg_temp.tp_ch');
+
+        return $n;
+    }
+
+    /**
+     * Bouts candidats de la règle 3 bis, sur les chaînes dessinées (tp_ch) : bout libre (ni autre partie dessinée de la
+     * ligne, ni partie masquée à 0,5 m), portion en service, coupe d'ère (tracé de référence de la ligne 10 m devant le
+     * bout, et pas posé sur le tracé d'une autre ligne : jonction de la référence avec une ligne absente à cette ère),
+     * autre ligne dessinée la plus proche à plus de JOIN_MIN_M (en deçà : règle 3) et au plus LATERAL_MAX_M, en service,
+     * sans arrivée (cap vers elle : règle 3), presque parallèle (LATERAL_DEG), traversante, ne touchant pas les LATERAL_TAIL_M
+     * derniers mètres du dessin, gare desservie par les deux lignes, écartements compatibles (garde-fou de la règle 11), même
+     * niveau, pas sur une voie précise en impasse (terminus).
+     *
+     * @return list<object{cid: int, line_id: int, k: int, ocid: int, oline: int, a: string, w: string, gauge: ?int, network: ?string}>
+     */
+    private function lateralEnds(): array
+    {
+        $active = "'".implode("', '", JunctionRepair::LATERAL_ACTIVE)."'";
+        $narrow = "'".implode("', '", TraceConflation::JUNCTION_NARROW_NETWORKS)."'";
+        $level = JunctionRepair::levelMismatchSql('n.p', 'n.q', 'n.line_id', 'n.oline');
+        $dead = JunctionRepair::deadEndSql('n.p', 'n.az');
+
+        return DB::select(<<<SQL
+            WITH e AS (
+                SELECT c.cid, c.line_id, c.g, ST_Length(c.g) AS len, x.k, x.p,
+                       ST_Azimuth(ST_LineInterpolatePoint(c.g, CASE WHEN x.k = 0 THEN LEAST(1, 30 / ST_Length(c.g)) ELSE GREATEST(0, 1 - 30 / ST_Length(c.g)) END), x.p) AS az
+                FROM tp_ch c, LATERAL (VALUES (0, ST_StartPoint(c.g)), (1, ST_EndPoint(c.g))) x(k, p)
+                WHERE NOT ST_IsClosed(c.g) AND ST_Length(c.g) >= 25
+                  AND NOT EXISTS (SELECT 1 FROM tp_ch o WHERE o.line_id = c.line_id AND o.cid <> c.cid AND ST_DWithin(o.g, x.p, 0.5))
+                  AND NOT ST_DWithin(CASE WHEN x.k = 0 THEN ST_LineSubstring(c.g, 2 / ST_Length(c.g), 1)
+                                          ELSE ST_LineSubstring(c.g, 0, 1 - 2 / ST_Length(c.g)) END, x.p, 0.5)
+                  AND NOT EXISTS (SELECT 1 FROM tp_cp cp WHERE ST_DWithin(cp.g, x.p, 0.5))
+                  AND EXISTS (SELECT 1 FROM tp_ad a JOIN line_segments ls ON ls.id = a.sid
+                              WHERE a.line_id = c.line_id AND ST_DWithin(a.g, x.p, 0.01) AND ls.status IN ({$active}))
+            ),
+            n AS MATERIALIZED (
+                SELECT e.*, o.cid AS ocid, o.line_id AS oline, o.d, o.og, ST_ClosestPoint(o.og, e.p) AS q
+                FROM e CROSS JOIN LATERAL (
+                    SELECT o.cid, o.line_id, o.g AS og, ST_Distance(o.g, e.p) AS d FROM tp_ch o
+                    WHERE o.line_id <> e.line_id AND ST_DWithin(o.g, e.p, :max)
+                    ORDER BY ST_Distance(o.g, e.p), o.cid LIMIT 1
+                ) o
+                WHERE o.d > :min
+            ),
+            cand AS MATERIALIZED (
+            SELECT n.cid, n.line_id, n.k, n.ocid, n.oline, n.p, n.q, n.az, l.gauge_mm_default AS gauge, l.network,
+                   ST_AsText(CASE WHEN n.k = 1 THEN ST_Reverse(ST_LineSubstring(n.g, GREATEST(0, 1 - :span / n.len), 1))
+                                  ELSE ST_LineSubstring(n.g, 0, LEAST(1, :span2 / n.len)) END) AS a,
+                   ST_AsText(ST_LineSubstring(n.og, GREATEST(0, f.f - :win / f.olen), LEAST(1, f.f + :win2 / f.olen))) AS w
+            FROM n
+            JOIN lines l ON l.id = n.line_id
+            JOIN lines ol ON ol.id = n.oline,
+            LATERAL (SELECT ST_LineLocatePoint(n.og, n.p) AS f, ST_Length(n.og) AS olen) f,
+            LATERAL (SELECT ST_Azimuth(ST_LineInterpolatePoint(n.og, GREATEST(0, f.f - 5 / f.olen)), ST_LineInterpolatePoint(n.og, LEAST(1, f.f + 5 / f.olen))) AS oaz) t
+            WHERE t.oaz IS NOT NULL
+              -- Autre ligne en service au point le plus proche.
+              AND EXISTS (SELECT 1 FROM tp_ad a JOIN line_segments ls ON ls.id = a.sid
+                          WHERE a.line_id = n.oline AND ST_DWithin(a.g, n.q, 0.01) AND ls.status IN ({$active}))
+              -- Pas d'arrivée (prolongement du bout vers l'autre ligne : règle 3).
+              AND NOT ST_DWithin(n.og, ST_MakeLine(n.p, ST_Translate(n.p, :ray * sin(n.az), :ray2 * cos(n.az))), :raytol)
+              -- Presque parallèle (droites non orientées).
+              AND degrees(asin(LEAST(1, abs(sin(n.az - t.oaz))))) <= :deg
+              -- Voie traversante, et bout qui ne la touche pas déjà dans ses LATERAL_TAIL_M derniers mètres (bout qui dépasse).
+              AND (SELECT COALESCE(SUM(ST_Length(ST_Intersection(o.g, ST_Buffer(n.p, :window)))), 0) FROM tp_ch o WHERE o.line_id = n.oline AND ST_DWithin(o.g, n.p, :window2)) >= :through
+              AND NOT EXISTS (SELECT 1 FROM tp_ch o WHERE o.line_id = n.oline AND ST_DWithin(o.g,
+                  CASE WHEN n.k = 0 THEN ST_LineSubstring(n.g, 0, LEAST(1, :tail / n.len)) ELSE ST_LineSubstring(n.g, GREATEST(0, 1 - :tail2 / n.len), 1) END, 0.02))
+              -- Coupe d'ère : la référence de la ligne continue devant le bout ; pas une jonction de la référence avec une autre ligne.
+              AND EXISTS (SELECT 1 FROM line_reference_parts rp, LATERAL (SELECT ST_Translate(n.p, 10 * sin(n.az), 10 * cos(n.az)) AS v) v
+                          WHERE rp.line_id = n.line_id AND rp.geom && ST_Transform(ST_Expand(v.v, 2), 4326) AND ST_DWithin(ST_Transform(rp.geom, 2154), v.v, 2))
+              AND NOT EXISTS (SELECT 1 FROM line_reference_parts rp
+                              WHERE rp.line_id <> n.line_id AND rp.geom && ST_Transform(ST_Expand(n.p, 1), 4326) AND ST_DWithin(ST_Transform(rp.geom, 2154), n.p, :onref))
+              -- Gare desservie par les deux lignes.
+              AND EXISTS (SELECT 1 FROM station_lines sa JOIN station_lines sb ON sb.station_id = sa.station_id AND sb.line_id = n.oline
+                          JOIN stations s ON s.id = sa.station_id
+                          WHERE sa.line_id = n.line_id AND s.geom && ST_Transform(ST_Expand(n.p, :station), 4326)
+                            AND ST_DWithin(ST_Transform(s.geom, 2154), n.p, :station2))
+              -- Écartements (inconnu : voie normale), et garde-fou de la règle 11 : ligne secondaire d'écartement inconnu contre une principale.
+              AND COALESCE(l.gauge_mm_default, 1435) = COALESCE(ol.gauge_mm_default, 1435)
+              AND NOT COALESCE((l.gauge_mm_default IS NULL OR ol.gauge_mm_default IS NULL) AND l.network IN ({$narrow}) AND ol.network = 'principal', FALSE)
+            )
+            -- Même niveau (tunnel et surface) et pas de voie précise en impasse sous le bout (terminus), sur les seuls bouts retenus.
+            SELECT n.cid, n.line_id, n.k, n.ocid, n.oline, n.gauge, n.network, n.a, n.w FROM cand n
+            WHERE NOT {$level} AND NOT {$dead}
+            ORDER BY n.line_id, n.cid, n.k
+            SQL, ['max' => JunctionRepair::LATERAL_MAX_M, 'min' => self::JOIN_MIN_M, 'span' => self::SMOOTH_SPAN_M, 'span2' => self::SMOOTH_SPAN_M,
+            'win' => self::SMOOTH_WINDOW_M, 'win2' => self::SMOOTH_WINDOW_M, 'ray' => self::CONTACT_RAY_M, 'ray2' => self::CONTACT_RAY_M, 'raytol' => self::CONTACT_RAY_TOL_M,
+            'deg' => JunctionRepair::LATERAL_DEG, 'window' => JunctionRepair::LATERAL_WINDOW_M, 'window2' => JunctionRepair::LATERAL_WINDOW_M,
+            'through' => JunctionRepair::LATERAL_THROUGH_M, 'onref' => JunctionRepair::SOURCE_JOIN_SNAP_M,
+            'station' => JunctionRepair::LATERAL_STATION_M, 'station2' => JunctionRepair::LATERAL_STATION_M,
+            'tail' => JunctionRepair::LATERAL_TAIL_M, 'tail2' => JunctionRepair::LATERAL_TAIL_M]);
+    }
+
+    /** Chaînes dessinées par ligne (tp_ch : morceaux de tp_ad fusionnés), pour le lissage et les jonctions latérales. */
+    private function chains(): void
+    {
+        $this->singleLines();
+        DB::statement('DROP TABLE IF EXISTS pg_temp.tp_ch');
+        DB::statement(<<<'SQL'
+            CREATE TEMP TABLE tp_ch AS
+            SELECT row_number() OVER () AS cid, t.line_id, d.geom AS g
+            FROM (SELECT line_id, ST_LineMerge(ST_Collect(g)) AS m FROM tp_ad GROUP BY line_id) t, LATERAL ST_Dump(t.m) d
+            WHERE ST_Length(d.geom) > 0.05
+            SQL);
+        DB::statement('CREATE INDEX ON tp_ch USING gist (g)');
+        DB::statement('CREATE INDEX ON tp_ch (line_id)');
+        DB::statement('ANALYZE tp_ch');
+    }
+
+    /**
      * Lisse un bout (cf. smooth) : départ avant toute autre jonction de la branche, courbe qui ne croise aucune
-     * autre voie, puis remplacement dans tp_ad. Faux si aucune courbe ne convient (dessin laissé tel quel).
+     * autre voie, puis remplacement dans tp_ad. Faux si aucune courbe ne convient (dessin laissé tel quel). $lateral :
+     * bout arrêté à côté de la ligne rejointe (règle 3 bis), courbe de JunctionCurve::lateral, posée devant lui.
      *
      * @param  list<array{0: float, 1: float}>  $a
      * @param  list<array{0: float, 1: float}>  $w
      * @param  array<int, array<int, int>>  $targets
      */
-    private function smoothEnd(object $e, array $a, array $w, float $rTarget, float $rFloor, array &$targets): bool
+    private function smoothEnd(object $e, array $a, array $w, float $rTarget, float $rFloor, array &$targets, bool $lateral = false): bool
     {
         // Première autre voie (autre ligne, ou embranchement de la même) au contact de l'approche, hors la ligne rejointe au bout.
         $block = DB::selectOne(<<<'SQL'
@@ -822,7 +972,7 @@ class BuildSharedTrack extends Command
               AND NOT (o.line_id = :oline AND ST_DWithin(x.geom, p.p, 0.01))
             SQL, ['a' => $e->a, 'line' => $e->line_id, 'oline' => $e->oline]);
         $sBlock = $block?->s !== null ? (float) $block->s : null;
-        $plan = JunctionCurve::plan($a, $w, $rTarget, $rFloor, $sBlock, (bool) $e->precise);
+        $plan = $lateral ? JunctionCurve::lateral($a, $w, $rTarget, $rFloor, $sBlock) : JunctionCurve::plan($a, $w, $rTarget, $rFloor, $sBlock, (bool) $e->precise);
         if ($plan === null) {
             return false;
         }

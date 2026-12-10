@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Enums\TileFields;
 use App\Models\Era;
+use App\Services\MapDataCache;
 use App\Services\NetworkFigures;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
@@ -13,6 +14,8 @@ use Inertia\Response;
 
 class MapController extends Controller
 {
+    public function __construct(private readonly MapDataCache $mapData) {}
+
     public function index(): Response
     {
         return Inertia::render('Maps', $this->mapProps());
@@ -43,7 +46,12 @@ class MapController extends Controller
      * `colorings` : colorations thématiques des tracés possibles à cette ère (choix « Colorer les tracés
      * selon » de la légende, en plus du trafic et de l'écartement), voir eraSummaries.
      *
-     * @return array{eras: Collection<int, array{year: int, label: string, is_current: bool, segment_count: int, has_data: bool, open_km: int|null, colorings: list<string>}>, currentEraYear: int, dataVersion: string, schematic: bool}
+     * `tiles_version`, `stations_version` : version des données de l'ère (MapDataCache::eraVersions), écrite par
+     * la carte dans l'adresse des tuiles (`?v=`) et du fichier des gares : une ère que rien n'a changé garde les
+     * mêmes adresses d'un jour à l'autre, et le navigateur ses tuiles. `stackVersion` : celle des tuiles de toutes
+     * les ères empilées.
+     *
+     * @return array{eras: Collection<int, array{year: int, label: string, is_current: bool, segment_count: int, has_data: bool, open_km: int|null, colorings: list<string>, tiles_version: string|null, stations_version: string|null}>, currentEraYear: int, dataVersion: string, stackVersion: string, schematic: bool}
      */
     private function mapProps(): array
     {
@@ -56,6 +64,7 @@ class MapController extends Controller
         $segCounts = collect($summaries)->map(fn (array $s): int => $s['n']);
 
         $openKm = $this->openKmByYear();
+        $versions = $this->mapData->eraVersions();
 
         $eras = Era::orderBy('year')
             ->get(['id', 'year', 'label', 'is_current'])
@@ -67,6 +76,8 @@ class MapController extends Controller
                 'has_data' => (int) ($segCounts[$e->id] ?? 0) > 0,
                 'open_km' => $openKm[(int) $e->year] ?? null,
                 'colorings' => (int) ($segCounts[$e->id] ?? 0) > 0 ? ($summaries[(int) $e->id]['colorings'] ?? ['electrification']) : [],
+                'tiles_version' => $versions[(int) $e->year]['tiles'] ?? null,
+                'stations_version' => $versions[(int) $e->year]['stations'] ?? null,
             ])->values();
 
         $current = $eras->firstWhere('is_current', true) ?? $eras->last();
@@ -84,6 +95,7 @@ class MapController extends Controller
             'eras' => $eras,
             'currentEraYear' => $current['year'] ?? 2030,
             'dataVersion' => $dataVersion,
+            'stackVersion' => $this->mapData->stackVersion(),
             'schematic' => (bool) config('maps.schematic'),
         ];
     }

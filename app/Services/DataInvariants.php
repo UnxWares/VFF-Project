@@ -856,8 +856,11 @@ class DataInvariants
      * et traversante (au moins JUNCTION_LATERAL_THROUGH_M de dessin dans un rayon de JUNCTION_LATERAL_WINDOW_M du bout),
      * gare desservie par les DEUX lignes à au plus JUNCTION_LATERAL_STATION_M du bout (elles se rejoignent là), et dessin
      * de la ligne ne touchant pas déjà l'autre dans ses 30 derniers mètres (bout qui dépasse), écartements compatibles
-     * (non renseigné : voie normale). Exclut les bouts déjà
-     * comptés par lines.junction_gap.
+     * (non renseigné : voie normale ; garde-fou de la règle 11 pour une ligne secondaire d'écartement inconnu contre une
+     * principale), même niveau (tunnel et surface, JunctionRepair::levelMismatchSql). Exclut les bouts déjà comptés par
+     * lines.junction_gap, et les terminus : bout posé, dans le tracé de référence, sur une autre ligne que l'ère ne dessine
+     * pas (RER B à Châtelet en 1980). Ce qui reste est fermé par la règle 11 (bouts du tracé de référence) ou par la
+     * règle 3 bis de vff:build-shared-track (coupes d'ère), quand une courbe sans croisement existe.
      *
      * @return array{count: int, examples: list<string>}
      */
@@ -867,14 +870,21 @@ class DataInvariants
         $ray = $drawn('xs.line_id = n.oline', 'ST_Transform(n.ry, 4326)', 0.00004, 'n.era_id');
         // Dessin de l'autre ligne autour du bout (traversante ?) et sous les 30 derniers mètres de la ligne (bout qui dépasse).
         $win = $drawn('xs.line_id = n.oline', 'n.p4', 0.0006, 'n.era_id');
-        $tail = $drawn('xs.line_id = n.oline', 'n.p4', 0.0004, 'n.era_id');
-        $last = 'CASE WHEN n.k = 0 THEN ST_LineSubstring(n.g, 0, LEAST(1, 30 / ST_Length(n.g))) ELSE ST_LineSubstring(n.g, GREATEST(0, 1 - 30 / ST_Length(n.g)), 1) END';
+        // Bout qui dépasse : le dessin touche l'autre ligne dans ses JunctionRepair::LATERAL_TAIL_M derniers mètres (fenêtre de 0,003°).
+        $tail = $drawn('xs.line_id = n.oline', 'n.p4', 0.003, 'n.era_id');
+        $tailM = JunctionRepair::LATERAL_TAIL_M;
+        $last = "CASE WHEN n.k = 0 THEN ST_LineSubstring(n.g, 0, LEAST(1, {$tailM} / ST_Length(n.g))) ELSE ST_LineSubstring(n.g, GREATEST(0, 1 - {$tailM} / ST_Length(n.g)), 1) END";
         $active = self::ACTIVE;
+        $narrow = "'".implode("','", TraceConflation::JUNCTION_NARROW_NETWORKS)."'";
+        // Mêmes niveaux que la règle 11 (JunctionRepair::lateralCheck) : point du dessin de l'autre ligne le plus proche du bout.
+        $level = JunctionRepair::levelMismatchSql('n.p', "(SELECT ST_ClosestPoint(w.g, n.p) FROM ({$win}) w ORDER BY ST_Distance(w.g, n.p) LIMIT 1)", 'n.line_id', 'n.oline');
+        $dead = JunctionRepair::deadEndSql('n.p', 'n.az');
 
         return $this->violations(<<<SQL
-            {$ends}
-            SELECT y.year, l.code, l.name, ol.code AS ocode, ol.name AS oname, n.d, sh.name AS station,
-                   ST_Y(n.p4) AS lat, ST_X(n.p4) AS lon, n.d AS sort
+            {$ends},
+            -- Conditions légères d'abord (matérialisées), niveaux ensuite sur les seuls bouts retenus.
+            lat AS MATERIALIZED (
+            SELECT n.*, y.year, l.code, l.name, ol.code AS ocode, ol.name AS oname, sh.name AS station
             FROM n
             JOIN eras y ON y.id = n.era_id
             JOIN lines l ON l.id = n.line_id
@@ -887,15 +897,30 @@ class DataInvariants
                 ORDER BY ST_Distance(ST_Transform(s.geom, 2154), n.p) LIMIT 1
             ) sh ON TRUE
             WHERE NOT n.masked AND n.d <= :lateral AND n.st IN {$active} AND n.ost IN {$active}
-              -- Écartements différents (Train Jaune et voie normale à Latour-de-Carol) : jamais la même voie.
+              -- Écartements différents (Train Jaune et voie normale à Latour-de-Carol) : jamais la même voie. Garde-fou de la
+              -- règle 11 (TraceConflation::junctionTrunk) : ligne secondaire ou militaire d'écartement inconnu contre une ligne
+              -- principale, la jonction n'est pas tentée (écartement à renseigner), donc pas comptée.
               AND COALESCE(l.gauge_mm_default, 1435) = COALESCE(ol.gauge_mm_default, 1435)
+              AND NOT COALESCE((l.gauge_mm_default IS NULL OR ol.gauge_mm_default IS NULL) AND l.network IN ({$narrow}) AND ol.network = 'principal', FALSE)
               AND NOT (n.d <= :arrival OR EXISTS (SELECT 1 FROM ({$ray}) r WHERE ST_DWithin(r.g, n.ry, :arrival2)))
               AND (SELECT COALESCE(SUM(ST_Length(ST_Intersection(w.g, ST_Buffer(n.p, :window)))), 0) FROM ({$win}) w) >= :through
               AND NOT EXISTS (SELECT 1 FROM ({$tail}) t WHERE ST_DWithin(t.g, {$last}, 0.02))
+              -- Bout posé, dans le tracé de référence, sur une AUTRE ligne (jonction de la référence) que l'ère ne dessine pas
+              -- (pas encore ouverte, ou disparue) : la ligne s'arrête là à cette ère, ce n'est pas une jonction avec la
+              -- voie d'à côté (RER B à Châtelet en 1980, posé sur le tronc commun de 981000 ouvert en 1981, à 30 m du RER A).
+              AND NOT EXISTS (SELECT 1 FROM line_reference_parts rp WHERE rp.line_id <> n.line_id AND rp.geom && ST_Expand(n.p4, 0.00002)
+                              AND ST_DWithin(ST_Transform(rp.geom, 2154), n.p, :onref))
+            )
+            SELECT n.year, n.code, n.name, n.ocode, n.oname, n.d, n.station, ST_Y(n.p4) AS lat, ST_X(n.p4) AS lon, n.d AS sort
+            FROM lat n
+            -- Niveaux différents (voie en tunnel contre voie au sol : gare souterraine sous une gare de surface), et terminus sur une
+            -- voie précise en impasse (heurtoir, quai en cul-de-sac : la jonction n'est pas devant le bout, règle 11).
+            WHERE NOT {$level} AND NOT {$dead}
             SQL, fn ($r) => sprintf('%d : %s %s : bout à %s m de %s %s, gare commune %s (%.5f, %.5f)', $r->year, $r->code ?? '-', $r->name,
             number_format((float) $r->d, 2, ',', ' '), $r->ocode ?? '-', $r->oname, $r->station, $r->lat, $r->lon),
             $bindings + ['lateral' => self::JUNCTION_LATERAL_M, 'station' => self::JUNCTION_LATERAL_STATION_M, 'window' => self::JUNCTION_LATERAL_WINDOW_M,
-                'through' => self::JUNCTION_LATERAL_THROUGH_M, 'arrival' => self::JUNCTION_ARRIVAL_M, 'arrival2' => self::JUNCTION_ARRIVAL_M]);
+                'through' => self::JUNCTION_LATERAL_THROUGH_M, 'arrival' => self::JUNCTION_ARRIVAL_M, 'arrival2' => self::JUNCTION_ARRIVAL_M,
+                'onref' => JunctionRepair::SOURCE_JOIN_SNAP_M]);
     }
 
     /** @return array{count: int, examples: list<string>} */
@@ -1096,6 +1121,8 @@ class DataInvariants
      *     plus tardives, sont des gares plus anciennes ;
      *  3. un écart de STATION_OPENED_TOLERANCE_DAYS jours au plus (dates au jour des deux côtés) est toléré :
      *     inauguration la veille de l'ouverture au public.
+     *  4. l'ouverture d'une section au seul fret (opening_freight) est une ouverture de la ligne : la gare de Bédarieux, mise en service
+     *     le 20/09/1858 avec la section de Béziers à Bédarieux ouverte aux marchandises ce jour-là, n'est pas ouverte avant sa ligne.
      *
      * @return array{count: int, examples: list<string>}
      */
@@ -1109,7 +1136,7 @@ class DataInvariants
             SELECT s.id, s.name, s.opened_at, MIN(le.event_date) AS line_opening, s.id AS sort
             FROM stations s
             JOIN station_lines sl ON sl.station_id = s.id AND {$counted}
-            JOIN line_events le ON le.line_id = sl.line_id AND le.type IN ('opening', 'opening_passenger') AND le.date_precision = 'day'
+            JOIN line_events le ON le.line_id = sl.line_id AND le.type IN ('opening', 'opening_passenger', 'opening_freight') AND le.date_precision = 'day'
                  AND le.section_resolution IN ('trace', 'places') AND {$cover}
             WHERE s.opened_at IS NOT NULL AND s.opened_precision = 'day' AND COALESCE(s.provenance->>'opened_at', '') NOT LIKE 'inferred:%'
               AND COALESCE(s.provenance->>'kind', '') = ''

@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Enums\LineEventType;
 use App\Services\Contributions\EventContributions;
+use App\Services\SectionResolver;
 use App\Services\WikipediaLineParser;
 use Illuminate\Console\Command;
 use Illuminate\Support\Collection;
@@ -28,6 +29,12 @@ use Illuminate\Support\Facades\DB;
  * supprimé de la base), neutralisation et déplacement recherchent l'événement visé (source,
  * type, date) à chaque passage.
  *
+ * Puis la portion (section_geom) des événements en attente des lignes corrigées est résolue
+ * aussitôt (SectionResolver, comme vff:resolve-event-sections --line=… ) : le moteur ignore un
+ * événement en attente, et 262 ajouts lancés seuls sont restés en attente du 23 au 25/11/2026
+ * (ouverture de Lyon - Bourgoin absente de toutes les ères). --no-resolve les laisse en attente
+ * (résolution groupée ensuite, ex. en plusieurs processus).
+ *
  *   php artisan vff:apply-event-corrections --dry-run
  *   php artisan vff:apply-event-corrections --line=473000
  */
@@ -35,7 +42,8 @@ class ApplyEventCorrections extends Command
 {
     protected $signature = 'vff:apply-event-corrections
         {--line= : code SNCF ou id d\'une ligne}
-        {--dry-run : affiche les corrections sans rien écrire}';
+        {--dry-run : affiche les corrections sans rien écrire}
+        {--no-resolve : laisse en attente la portion des événements ajoutés ou modifiés (vff:resolve-event-sections ensuite)}';
 
     protected $description = 'Applique les corrections sourcées des événements de lignes (ajouts, fausses fermetures, portions).';
 
@@ -68,7 +76,7 @@ class ApplyEventCorrections extends Command
         return $files;
     }
 
-    public function handle(EventContributions $contributions): int
+    public function handle(EventContributions $contributions, SectionResolver $resolver): int
     {
         $corrections = [];
         foreach (self::files() as $file) {
@@ -82,6 +90,7 @@ class ApplyEventCorrections extends Command
         $rows = [];
         $fps = [];
         $errors = 0;
+        $touched = [];
 
         foreach ($corrections as $i => $c) {
             $line = $this->findLine($c['line'] ?? null);
@@ -111,6 +120,7 @@ class ApplyEventCorrections extends Command
                 continue;
             }
 
+            $touched[$line->id] = true;
             [$decision, $detail] = match ($c['action']) {
                 'add' => $this->add($line, $c, $dry),
                 'neutralize' => $this->neutralize($line, $c, $dry),
@@ -144,9 +154,41 @@ class ApplyEventCorrections extends Command
         }
 
         $this->table(['ligne', 'action', 'type', 'date', 'décision', 'détail'], $rows);
+        if (! $dry && ! $this->option('no-resolve') && $touched) {
+            $this->resolvePending(array_keys($touched), $resolver);
+        }
         $this->info(($dry ? '[dry-run] ' : '').count($rows).' correction(s) traitée(s)'.($errors ? ", {$errors} invalide(s)" : '').'.');
 
         return $errors ? self::FAILURE : self::SUCCESS;
+    }
+
+    /**
+     * Portions des événements en attente (ajoutés, déplacés, redatés avec leur portion, ou restés
+     * en attente d'un passage précédent) des lignes corrigées : résolues ligne par ligne. Rien en
+     * attente : la ligne ne coûte qu'une requête.
+     *
+     * @param  list<int>  $lineIds
+     */
+    private function resolvePending(array $lineIds, SectionResolver $resolver): void
+    {
+        $stats = [];
+        $lines = 0;
+        foreach ($lineIds as $id) {
+            try {
+                $done = $resolver->resolveLine($id);
+            } catch (\Throwable $e) {
+                $this->warn("  ligne {$id} : portions non résolues (".mb_substr($e->getMessage(), 0, 200).')');
+
+                continue;
+            }
+            $lines += $done ? 1 : 0;
+            foreach ($done as $k => $n) {
+                $stats[$k] = ($stats[$k] ?? 0) + $n;
+            }
+        }
+        ksort($stats);
+        $this->info($lines === 0 ? 'Aucune portion en attente.' : "Portions résolues sur {$lines} ligne(s) : "
+            .implode(', ', array_map(fn ($k, $n) => "{$k} {$n}", array_keys($stats), $stats)).'.');
     }
 
     /** @return array{0: string, 1: string} */

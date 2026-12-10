@@ -376,6 +376,36 @@ class MaterialRelationsTest extends TestCase
     }
 
     /**
+     * Ère passée où une autre ville du même nom était encore desservie (halte de Tours (Savoie) en 2010) : les arrêts
+     * voisins ne la départagent pas nettement (Bourges est à 133 km de Tours, à 347 km de Tours (Savoie), rapport
+     * inférieur à 3), mais la ville la plus proche est celle que « Tours » désigne seul aujourd'hui. Tours - Bourges
+     * n'avait aucun chemin à l'ère 2010. Une ville plus proche qui n'est pas celle d'aujourd'hui reste ambiguë.
+     */
+    public function test_a_past_era_namesake_is_settled_by_the_city_the_name_designates_today(): void
+    {
+        $past = Era::factory()->create(['year' => 2010, 'is_current' => false]);
+        foreach (['Tours' => [0.69, 47.39], 'Tours (Savoie)' => [6.43, 45.66], 'Bourges' => [2.40, 47.08], 'Moûtiers' => [6.53, 45.49],
+            'Lyon-Perrache' => [4.83, 45.75], 'Vierzon' => [2.07, 47.22]] as $name => [$lng, $lat]) {
+            $this->stations[$name] = Station::factory()->create(['name' => $name, 'geom' => Point::makeGeodetic($lat, $lng)]);
+        }
+        foreach ([$this->era, $past] as $era) {
+            $this->edge('Tours', 'Vierzon', 'L1', 115, $era);
+            $this->edge('Vierzon', 'Bourges', 'L1', 32, $era);
+            $this->edge('Lyon-Perrache', 'Bourges', 'L2b', 330, $era);
+        }
+        $this->edge('Tours (Savoie)', 'Moûtiers', 'L2a', 20, $past);
+        $router = new RelationRouter;
+        $id = fn (string $name): int => $this->stations[$name]->id;
+
+        $this->assertSame([$id('Tours')], $router->resolve('Tours', 2030), 'aujourd\'hui : un seul Tours');
+        $this->assertSame([], $router->resolve('Tours', 2010), 'en 2010, sans voisins : ambigu');
+        $this->assertSame([$id('Tours')], $router->resolve('Tours', 2010, [$id('Bourges')]));
+        $this->assertSame([$id('Tours (Savoie)')], $router->resolve('Tours', 2010, [$id('Moûtiers')]));
+        $this->assertSame([], $router->resolve('Tours', 2010, [$id('Lyon-Perrache')]), 'plus près de Tours (Savoie), qui n\'est plus desservie : ambigu');
+        $this->assertSame('ok', $router->route($router->resolve('Tours', 2010, [$id('Bourges')]), [$id('Bourges')], 2010)['status']);
+    }
+
+    /**
      * Graphe d'une ère passée troué sur plusieurs gares qui existaient (`station_eras`) : la relation suit le chemin
      * actuel. Avant 2030, la ligne 905 n'avait aucune gare entre Lyon et Saint-Fons dans le graphe, et
      * Lyon - Saint-André-le-Gaz passait par Ambérieu et Chambéry. Des gares sans état à l'ère (prolongement) : non.

@@ -25,7 +25,7 @@ final class LineEvents
         return DB::table('line_events')
             ->where('line_id', $lineId)
             // Jamais les faits d'une source non commerciale (archeoferroviaire) : NonCommercialSources.
-            ->whereRaw($this->nonCommercial->sqlKept('line_events'))
+            ->whereRaw($this->nonCommercial->sqlKept('line_events', 'source', 'source_url', 'source_quote'))
             ->when($fromYear !== null, fn (Builder $q) => $q->where('event_date', '>=', sprintf('%04d-01-01', $fromYear)))
             ->when($toYear !== null, fn (Builder $q) => $q->where('event_date', '<=', sprintf('%04d-12-31', $toYear)))
             ->when($types !== [], fn (Builder $q) => $q->whereIn('type', $types))

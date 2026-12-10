@@ -55,8 +55,11 @@ class StationOpeningRangeTest extends TestCase
             'description' => 'opening', 'confidence' => 'high', 'section_resolution' => 'whole_line', 'created_at' => now(), 'updated_at' => now()]);
 
         $this->bounded = $this->station('Gare bornée', 2.10, 1000, ['status' => 'sncf'], null, null);
-        // Date sourcée : jamais bornée, même précision qu'avant.
+        // Date sourcée, avec l'événement de sa source (sans lui, vff:build-station-eras retire la date de la fiche comme
+        // celle d'une source neutralisée) : jamais bornée, même précision qu'avant.
         $this->sourced = $this->station('Gare sourcée', 2.15, 2000, ['status' => 'sncf', 'opened_at' => 'wikidata'], '1958-03-02', 'day');
+        DB::table('station_events')->insert(['station_id' => $this->sourced->id, 'type' => 'opening', 'event_date' => '1958-03-02',
+            'date_precision' => 'day', 'source' => 'wikidata', 'is_inferred' => false, 'created_at' => now(), 'updated_at' => now()]);
     }
 
     /** @param  array<string, string>  $provenance */

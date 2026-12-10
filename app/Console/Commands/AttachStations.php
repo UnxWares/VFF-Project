@@ -6,6 +6,7 @@ use App\Services\StationLineExclusions;
 use App\Services\StationLineInclusions;
 use App\Services\StationLinkChanges;
 use App\Services\StationPkProjector;
+use App\Services\StationServiceBounds;
 use App\Services\StationTerminusOverrides;
 use App\Support\StationNames;
 use Illuminate\Console\Command;
@@ -816,6 +817,9 @@ class AttachStations extends Command
                 WHERE ls.line_id = sl.line_id AND ls.status IN ('in_service', 'single_track')
                   AND ls.geom && ST_Expand(s.geom, 0.003) AND ST_DWithin(ls.geom::geography, s.geom::geography, 200))
         SQL);
+        // Bornes par la vie de la gare (dates déjà retenues) : sans elles, une desserte relue seule sortait de la vie
+        // de la gare jusqu'au prochain vff:build-station-eras (invariant stations.line_service_outside_station_life).
+        StationServiceBounds::reconcile($exceptLines);
     }
 
     /**

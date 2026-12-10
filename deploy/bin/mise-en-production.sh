@@ -347,26 +347,45 @@ etape_donnees() {
 }
 
 # --- 5. Valkey ------------------------------------------------------------------------------------------------
+# Contrôle d'un fichier de configuration Valkey : $1 fichier, $2 nom lisible, $3 politique attendue, $4 port attendu.
+controle_conf_valkey() {
+    local conf="${1:?}" nom="${2:?}" politique="${3:?}" port="${4:?}"
+    if [ ! -r "$conf" ]; then manque "$conf illisible ou absent ($nom)" "docs/MISE-EN-PRODUCTION.md, étape 5"; return 0; fi
+    grep -qE '^bind[[:space:]]+127\.0\.0\.1' "$conf" && ok "$nom : bind 127.0.0.1" || manque "$nom : bind absent" "bind 127.0.0.1 -::1 dans $conf"
+    grep -qE "^port[[:space:]]+$port\$" "$conf" && ok "$nom : port $port" || manque "$nom : port autre que $port" "port $port dans $conf"
+    grep -qE '^requirepass[[:space:]]+[^[:space:]]{16,}' "$conf" && ok "$nom : mot de passe" || manque "$nom : requirepass absent ou court" "requirepass <openssl rand -hex 32> dans $conf"
+    grep -qE '^maxmemory[[:space:]]+[0-9]' "$conf" && ok "$nom : maxmemory" || manque "$nom : maxmemory absent" "maxmemory dans $conf"
+    grep -qE "^maxmemory-policy[[:space:]]+$politique\$" "$conf" && ok "$nom : $politique" || manque "$nom : maxmemory-policy autre que $politique" "maxmemory-policy $politique dans $conf"
+}
+
+# Deux instances : valkey-server (file, sessions, verrous, noeviction, 6379) et valkey-server@cache (cache, allkeys-lru, 6380).
 etape_valkey() {
     exiger_root || true
     unite_active valkey-server.service
-    local conf=/etc/valkey/valkey.conf
-    if [ -r "$conf" ]; then
-        grep -qE '^bind[[:space:]]+127\.0\.0\.1' "$conf" && ok "Valkey : bind 127.0.0.1" || manque "Valkey : bind absent" "bind 127.0.0.1 -::1 dans $conf"
-        grep -qE '^requirepass[[:space:]]+[^[:space:]]{16,}' "$conf" && ok "Valkey : mot de passe" || manque "Valkey : requirepass absent ou court" "requirepass <openssl rand -hex 32> dans $conf, même valeur dans REDIS_PASSWORD"
-        grep -qE '^maxmemory[[:space:]]+[0-9]' "$conf" && ok "Valkey : maxmemory" || manque "Valkey : maxmemory absent" "maxmemory 1gb dans $conf"
-        grep -qE '^maxmemory-policy[[:space:]]+noeviction' "$conf" && ok "Valkey : noeviction (la file n'est jamais évincée)" || manque "Valkey : maxmemory-policy autre que noeviction" "maxmemory-policy noeviction dans $conf"
-    else
-        manque "$conf illisible ou absent" "apt install valkey-server"
-    fi
-    ecoute_locale 6379 Valkey
-    local mdp port
+    controle_conf_valkey /etc/valkey/valkey.conf "Valkey file et sessions" noeviction 6379
+    ecoute_locale 6379 "Valkey file et sessions"
+    if [ -r /etc/valkey/valkey-cache.conf ]; then unite_active valkey-server@cache.service; fi
+    controle_conf_valkey /etc/valkey/valkey-cache.conf "Valkey cache" allkeys-lru 6380
+    ecoute_locale 6380 "Valkey cache"
+    local mdp port mdpc portc hotec
     mdp="$(env_val REDIS_PASSWORD)"
     port="$(env_val REDIS_PORT)"; port="${port:-6379}"
     if [ -n "$mdp" ] && [ "$mdp" != null ] && REDISCLI_AUTH="$mdp" valkey-cli -h 127.0.0.1 -p "$port" ping 2>/dev/null | grep -qx PONG; then
-        ok "Valkey répond avec REDIS_PASSWORD de .env"
+        ok "Valkey file répond avec REDIS_PASSWORD de .env"
     else
-        manque "Valkey ne répond pas à REDIS_PASSWORD de .env" "REDIS_PASSWORD = requirepass de $conf"
+        manque "Valkey file ne répond pas à REDIS_PASSWORD de .env" "REDIS_PASSWORD = requirepass de /etc/valkey/valkey.conf"
+    fi
+    hotec="$(env_val REDIS_CACHE_HOST)"; hotec="${hotec:-127.0.0.1}"
+    portc="$(env_val REDIS_CACHE_PORT)"
+    mdpc="$(env_val REDIS_CACHE_PASSWORD)"
+    if [ "$portc" != 6380 ]; then
+        manque ".env REDIS_CACHE_PORT vaut « $portc », attendu 6380 (sans lui le cache retombe sur l'instance de la file)" "REDIS_CACHE_PORT=6380 dans $ENV_FICHIER"
+    elif [ -z "$mdpc" ] || [ "$mdpc" = null ] || [ "$mdpc" = "$mdp" ]; then
+        manque ".env REDIS_CACHE_PASSWORD vide ou identique à REDIS_PASSWORD" "REDIS_CACHE_PASSWORD = requirepass de /etc/valkey/valkey-cache.conf"
+    elif REDISCLI_AUTH="$mdpc" valkey-cli -h "$hotec" -p "$portc" ping 2>/dev/null | grep -qx PONG; then
+        ok "Valkey cache répond avec REDIS_CACHE_PASSWORD de .env"
+    else
+        manque "Valkey cache ne répond pas à REDIS_CACHE_PASSWORD de .env" "REDIS_CACHE_PASSWORD = requirepass de /etc/valkey/valkey-cache.conf"
     fi
 }
 
@@ -397,7 +416,8 @@ etape_application() {
     env_egal QUEUE_CONNECTION redis
     env_egal SESSION_DRIVER redis
     env_egal REDIS_CLIENT phpredis
-    env_rempli REDIS_PASSWORD "requirepass de Valkey"
+    env_rempli REDIS_PASSWORD "requirepass de Valkey (instance de la file)"
+    env_rempli REDIS_CACHE_PASSWORD "requirepass de l'instance de cache (/etc/valkey/valkey-cache.conf), différent de REDIS_PASSWORD"
     env_egal CSP_ENFORCE true
     case "$(env_val LOG_STACK)" in *json-errors*) ok ".env LOG_STACK avec json-errors" ;; *) manque ".env LOG_STACK sans json-errors" "LOG_STACK=daily,json-errors" ;; esac
     case "$(env_val LOG_LEVEL)" in debug|"") manque ".env LOG_LEVEL debug ou vide" "LOG_LEVEL=warning" ;; *) ok ".env LOG_LEVEL $(env_val LOG_LEVEL)" ;; esac
@@ -577,7 +597,7 @@ renouvellement() {
 etape_nginx() {
     exiger_root || { info "nginx non vérifié sans root"; return 0; }
     local f
-    for f in vff-security-headers.conf vff-php.conf vff-tls.conf vff-reverb.conf; do
+    for f in vff-security-headers.conf vff-php.conf vff-php-tuiles.conf vff-tls.conf vff-reverb.conf; do
         poser "$DEPOT/deploy/nginx/snippets/$f" "/etc/nginx/snippets/$f" 0644
     done
     # Le site, avec le proxy WebSocket décommenté quand le temps réel est activé. Fichier préparé dans un dossier
@@ -592,9 +612,13 @@ etape_nginx() {
     fi
     poser "$prepare" /etc/nginx/conf.d/vff-project.org.conf 0644
     local d
-    for d in /etc/nginx/vff-optional /var/www/acme; do
+    # /var/cache/nginx : parent du cache des tuiles (fastcgi_cache_path), dont nginx crée lui-même le dossier.
+    for d in /etc/nginx/vff-optional /var/www/acme /var/cache/nginx; do
         if [ -d "$d" ]; then ok "$d"; elif appliquer; then install -d -m 0755 "$d"; fait "$d"; else manque "$d absent" "sudo install -d -m 0755 $d"; fi
     done
+    # Cache disque des tuiles (commit 25d9d1e0) : zone déclarée dans le site, snippet posé, place pour 5 Go.
+    if grep -q '^fastcgi_cache_path /var/cache/nginx/vff-tuiles .*keys_zone=vff_tuiles:' /etc/nginx/conf.d/vff-project.org.conf 2>/dev/null; then ok "cache des tuiles : zone vff_tuiles déclarée"; else manque "zone vff_tuiles absente de /etc/nginx/conf.d/vff-project.org.conf" "--appliquer --etape nginx"; fi
+    if [ -d /var/cache/nginx ] && [ "$(df -Pm /var/cache/nginx | awk 'NR==2 {print $4}')" -ge 7000 ]; then ok "/var/cache/nginx : au moins 7 Go libres (cache des tuiles : 5 Go au plus)"; else manque "/var/cache/nginx : moins de 7 Go libres pour le cache des tuiles (5 Go)" "libérer de la place ou baisser max_size de vff_tuiles"; fi
     if nginx -t >/dev/null 2>&1; then ok "nginx -t"; else
         manque "nginx -t refuse la configuration" "sudo nginx -t (certificat présent ? socket PHP-FPM ?)"
         return 0

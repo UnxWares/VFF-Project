@@ -248,6 +248,34 @@ class StationCommandsTest extends TestCase
     }
 
     /**
+     * Desserte relue seule (--years-only, ou rattachement complet) : bornée par les dates de la gare dès le passage
+     * (StationServiceBounds), sans attendre vff:build-station-eras. Avant, Paris-Est « desservie dès 1848 » pour une
+     * gare ouverte le 05/07/1849 et Porte-de-Clichy « de 1862 à 1993 » pour une gare de 1991 : 5 896 cas de l'invariant
+     * stations.line_service_outside_station_life. Les lignes laissées de côté (--except) ne bougent pas.
+     */
+    public function test_service_years_are_bounded_by_the_station_dates_at_attach_time(): void
+    {
+        $line = $this->rfnLine('300000', 'Ligne de Charlie à Delta');
+        $this->track($line, $this->current, [[47.0, 3.0], [47.1, 3.0]]);
+        $station = $this->station('charlie', 'Charlie', 47.05, 3.0001);
+        $this->source('osm', 'n9', 'Charlie', 47.05, 3.0001, ['station_id' => $station->id]);
+        DB::table('line_events')->insert(['line_id' => $line->id, 'type' => 'opening', 'event_date' => '1848-06-01', 'description' => 'Ouverture',
+            'created_at' => now(), 'updated_at' => now()]);
+        DB::table('stations')->where('id', $station->id)->update(['opened_at' => '1849-07-05', 'opened_precision' => 'day',
+            'closed_at' => '1970-05-31', 'closed_precision' => 'day']);
+        $years = fn () => array_values((array) DB::table('station_lines')->where('station_id', $station->id)->first(['first_year', 'last_year']));
+
+        $this->artisan('vff:attach-stations')->assertSuccessful();
+        $this->assertSame([1849, 1970], $years());
+
+        DB::table('station_lines')->where('station_id', $station->id)->update(['first_year' => 1800, 'last_year' => 2006]);
+        $this->artisan('vff:attach-stations', ['--years-only' => true, '--except' => ['300000']])->assertSuccessful();
+        $this->assertSame([1800, 2006], $years());
+        $this->artisan('vff:attach-stations', ['--years-only' => true])->assertSuccessful();
+        $this->assertSame([1849, 1970], $years());
+    }
+
+    /**
      * Dates des événements retenus, gardées avec leur précision pour vff:build-station-eras (La Fouillouse :
      * fermeture le 26/09/1857, gare ouverte le 24/11/1857, même année) : la plus ancienne ouverture, la moins
      * précise à date égale ; la fin du service qui peut tomber le plus tard (1857 à l'année après le 26/09).

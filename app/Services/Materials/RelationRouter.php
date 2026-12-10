@@ -231,7 +231,8 @@ final class RelationRouter
      * `$near` : gares des arrêts voisins dans la relation. Un nom porté par des gares de plusieurs villes
      * (« Tours » et « Tours (Savoie) », « Marseille » et Marseille-en-Beauvaisis, tous deux ouverts aux ères
      * passées) désigne alors celle de ces villes qui est nettement la plus proche des arrêts voisins (voir
-     * nearestCity()) ; sans voisins, ou sans ville nettement plus proche, le nom reste ambigu.
+     * nearestCity()) ; sans voisins, ou sans ville nettement plus proche, le nom reste ambigu, sauf à une ère
+     * passée quand la ville la plus proche est celle que le nom désigne seul aujourd'hui (voir currentCity()).
      *
      * @param  list<int>  $near
      * @return list<int>
@@ -252,7 +253,7 @@ final class RelationRouter
             $namesakes = array_values(array_filter($found, fn (int $id): bool => $this->stations[$id]['key'] === $key || str_starts_with($this->stations[$id]['key'], $key.'-')));
             $found = $prefixed ? $this->mainCity($found) : [];
             if ($found === [] && $near !== []) {
-                $found = $this->nearestCity($namesakes, $near);
+                $found = $this->nearestCity($namesakes, $near) ?: $this->currentCity($name, $namesakes, $near, $eraYear);
             }
             if ($found === []) {
                 return [];
@@ -1391,11 +1392,55 @@ final class RelationRouter
      */
     private function nearestCity(array $ids, array $near): array
     {
+        $ranked = $this->citiesByDistance($ids, $near);
+        if (count($ranked) < 2 || $ranked[1][1] < $ranked[0][1] * self::NEAR_CITY_RATIO) {
+            return [];
+        }
+
+        return $ranked[0][0];
+    }
+
+    /**
+     * Nom que les arrêts voisins ne départagent pas nettement à une ère passée, quand une autre ville du même nom
+     * était encore desservie : il désigne la ville la plus proche des arrêts voisins si c'est aussi celle que le
+     * nom désigne seul à l'époque actuelle. En 2010, la halte de Tours (Savoie) rendait « Tours » ambigu pour
+     * Tours - Bourges (Bourges est à 133 km de Tours et à 347 km de Tours (Savoie), rapport 2,6), et les gares de
+     * Saint-Étienne-de-Lisse, Saint-Étienne-du-Bois ou Saint-Étienne-de-Baïgorry rendaient « Saint-Étienne »
+     * ambigu pour Saint-Étienne - Roanne : ces relations n'avaient aucun chemin aux ères 2010 et antérieures. Une
+     * ville plus proche qui n'est pas celle d'aujourd'hui (« Tours » à côté de Lyon : Tours (Savoie)) reste ambiguë.
+     *
+     * @param  list<int>  $ids
+     * @param  list<int>  $near
+     * @return list<int>
+     */
+    private function currentCity(string $name, array $ids, array $near, int $eraYear): array
+    {
+        if ($this->currentEraYear === null || $eraYear === $this->currentEraYear) {
+            return [];
+        }
+        $ranked = $this->citiesByDistance($ids, $near);
+        if (count($ranked) < 2) {
+            return [];
+        }
+        $today = $this->resolve($name, $this->currentEraYear);
+
+        return array_intersect($ranked[0][0], $today) !== [] ? $ranked[0][0] : [];
+    }
+
+    /**
+     * Villes des gares homonymes (groupes de gares reliées de proche en proche à moins de CITY_SPREAD_KM), de la
+     * plus proche à la plus lointaine des arrêts voisins, avec leur distance (km) ; vide sans arrêt voisin connu.
+     *
+     * @param  list<int>  $ids
+     * @param  list<int>  $near
+     * @return list<array{0: list<int>, 1: float}>
+     */
+    private function citiesByDistance(array $ids, array $near): array
+    {
         $near = array_values(array_filter($near, fn (int $id): bool => isset($this->stations[$id])));
         if ($near === []) {
             return [];
         }
-        // Villes : groupes de gares reliées de proche en proche à moins de CITY_SPREAD_KM.
         $cities = [];
         foreach ($ids as $id) {
             $joined = [$id];
@@ -1411,22 +1456,14 @@ final class RelationRouter
             }
             $cities[] = $joined;
         }
-        if (count($cities) < 2) {
-            return [];
+        $ranked = [];
+        foreach ($cities as $city) {
+            sort($city);
+            $ranked[] = [$city, min(array_map(fn (int $a): float => min(array_map(fn (int $b): float => $this->distanceKm($a, $b), $near)), $city))];
         }
-        $distances = [];
-        foreach ($cities as $k => $city) {
-            $distances[$k] = min(array_map(fn (int $a): float => min(array_map(fn (int $b): float => $this->distanceKm($a, $b), $near)), $city));
-        }
-        asort($distances);
-        [$best, $second] = array_slice(array_keys($distances), 0, 2);
-        if ($distances[$second] < $distances[$best] * self::NEAR_CITY_RATIO) {
-            return [];
-        }
-        $city = $cities[$best];
-        sort($city);
+        usort($ranked, fn (array $a, array $b): int => $a[1] <=> $b[1]);
 
-        return $city;
+        return $ranked;
     }
 
     /** Distance à vol d'oiseau entre deux gares, en kilomètres. */

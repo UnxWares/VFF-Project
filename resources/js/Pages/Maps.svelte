@@ -37,6 +37,7 @@
     } from '$lib/lineColoring.js';
     import { bboxFromBounds } from '$lib/mapListing.js';
     import { pastEraFor, validPoint } from '$lib/placeHistory.js';
+    import { eraVersionsOf } from '$lib/eraVersions.js';
     import {
         CURTAIN_DEFAULT,
         DEFAULT_COMPARE_MODE,
@@ -60,6 +61,7 @@
         eras: erasProp = null,
         currentEraYear = 2030,
         dataVersion = 'v0',
+        stackVersion = null,
         schematic = false,
     } = $props();
     // Vues du choix « Vue » ; la vue ferroviaire vient après celles de la carte.
@@ -76,6 +78,8 @@
     const emptyYears = $derived(
         erasProp?.length ? erasProp.filter((e) => e.has_data === false).map((e) => e.year) : [],
     );
+    // Version des données de chaque époque, dans l'adresse des tuiles et des gares (lib/eraVersions.js).
+    const eraVersions = $derived(eraVersionsOf(erasProp));
     // Noms des époques (base, en français) affichés sous l'année de la frise.
     const eraLabels = $derived(
         Object.fromEntries((erasProp ?? []).filter((e) => e.label).map((e) => [e.year, e.label])),
@@ -808,6 +812,8 @@
                             center={mapCenter}
                             zoom={mapStartZoom}
                             {dataVersion}
+                            {eraVersions}
+                            {stackVersion}
                             {flyTarget}
                             {route}
                             {earlierRoute}

@@ -5,6 +5,39 @@ Les entrées sont datées, la plus récente en premier. Un champ n'est retiré q
 spécification OpenAPI, `@deprecated` dans le schéma GraphQL) et annoncé ici. Un test (`ApiContractTest`) compare l'API à un instantané
 versionné (`tests/Fixtures/api-contract.json`) et échoue si un champ, un paramètre ou une valeur disparaît sans cette annonce.
 
+## 10/12/2026
+
+### Ajouts
+
+- Tuiles et gares d'une ère (REST `GET /api/v1/eras/{year}/tiles/{z}/{x}/{y}.mvt`, `GET /api/v1/eras/{year}/compare/{other}/tiles/{z}/{x}/{y}.mvt`,
+  `GET /api/v1/eras/{year}/stations.geojson`) : chaque ère a sa version des données, qui ne change qu'avec un recalcul de
+  cette ère (tracés, recouvrements de voies partagées), un changement des colonnes des lignes que lisent les tuiles (nom, code,
+  LGV, réseau, vitesse, électrification, campagne) ou, pour les gares, de leurs fiches. Le recalcul quotidien de l'ère courante
+  ne change plus l'`ETag` des ères passées. `Cache-Control: public, max-age=31536000, immutable` quand le paramètre `v` vaut
+  la version actuelle (celle que la carte du site lit dans les props `eras[].tiles_version` et `eras[].stations_version` de
+  `/maps` ; pour la comparaison, les versions des deux ères dans l'ordre chronologique, jointes par un point) ; un jour pour une
+  autre valeur de `v`, une minute sans `v`, comme avant. Aucun corps ne change.
+- Toutes les ères empilées (REST `GET /api/v1/eras/stacked/tiles/{z}/{x}/{y}.mvt`) : même cache que les tuiles d'une ère
+  (`ETag`, requête conditionnelle 304, corps compressé si le client accepte gzip, `Vary: Accept-Encoding`), sous la version
+  de toutes les ères (`stackVersion` des props de `/maps`) ; `Cache-Control` comme ci-dessus (une minute sans `v`, comme avant).
+  Jusqu'ici, la tuile était gardée dix minutes par le serveur, sans `ETag`. Aucun corps ne change.
+
+- Schéma des voies : `strip.speeds[].main_kmh`, vitesse maximale des seules voies principales de la section (`V1`, `V2`,
+  voie unique), celle que montre la bande du schéma ; `null` quand aucune voie principale n'a de vitesse déclarée (la bande
+  retombe alors sur `kmh`). `kmh` ne change pas (plus forte vitesse de toutes les voies de la section). Paris-Austerlitz :
+  `kmh` 90 (voies MVI, ST, V2TER), `main_kmh` 30 (V1, V2). GraphQL `TrackLayoutSpeed.main_kmh` ; MCP `line_track_layout`.
+- Données ouvertes, `projets/projets-etapes.csv` : colonne `note` (en dernier), la phrase de l'étape, texte écrit par VFF sous ODbL 1.0.
+  Colonnes existantes inchangées.
+
+### Corrections
+
+- Événements de lignes (REST `GET /api/v1/events`, `GET /api/v1/events/{event}`, `GET /api/v1/lines/{line}/stories/{event}`,
+  GraphQL `lineEvents` et `LineEvent`, MCP `line_events` et les dates servies, jeux de données ouvertes) : un fait
+  d'OpenHistoricalMap dont la citation (`source_quote`, étiquettes de l'objet) reprend la source non commerciale par
+  `source:url=` n'est plus servi, comme un fait tiré de cette source elle-même (249 événements sur 87 lignes). Aucun champ ne change ;
+  la fiche par identifiant et l'histoire de ces événements répondent 404. Le crédit de la source (`/api/v1/sources`,
+  `archeo_url` de la fiche ligne) et le nom principal des lignes restent servis.
+
 ## 25/11/2026
 
 ### Ajouts

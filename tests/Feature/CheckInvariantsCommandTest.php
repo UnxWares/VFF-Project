@@ -226,7 +226,10 @@ class CheckInvariantsCommandTest extends TestCase
     /**
      * Jonction latérale : bout de ligne en service qui s'arrête à côté d'une voie traversante, dans une gare
      * desservie par les deux lignes. Seul le bout A est compté ; B (aucune gare commune), C (écartements
-     * différents), D (portion fermée), E (à 40 m) sont conformes.
+     * différents), D (portion fermée), E (à 40 m) sont conformes, comme F, dont le bout est posé, dans le tracé de
+     * référence, sur une ligne G que l'ère ne dessine pas (pas encore ouverte : la ligne s'arrête là à cette ère), H,
+     * terminus sur une voie précise en impasse (heurtoir), et K, qui touche la voie 80 m avant son bout (la jonction
+     * existe plus haut, le bout la dépasse le long d'un quai).
      */
     public function test_lateral_junction_gap_needs_a_through_track_a_shared_station_and_compatible_gauges(): void
     {
@@ -259,6 +262,22 @@ class CheckInvariantsCommandTest extends TestCase
         $serve('Gare Fermee', 0.60, $main, $d);
         $e = $branch('Ligne de Branche E', 0.70, 40.0);
         $serve('Gare Eloignee', 0.70, $main, $e);
+        $f = $branch('Ligne de Branche F', 0.80, 6.0);
+        $serve('Gare Terminus F', 0.80, $main, $f);
+        $g = Line::factory()->create(['name' => 'Ligne de G', 'code' => null, 'network' => null, 'is_lgv' => false, 'description' => null]);
+        DB::table('line_reference_parts')->insert(['line_id' => $g->id, 'source' => 'bdtopo', 'source_trace_ids' => '[]', 'length_m' => 100,
+            'created_at' => now(), 'updated_at' => now(),
+            'geom' => DB::raw("ST_Multi(ST_Transform(ST_MakeLine({$at(0.80, 106)}, {$at(0.80, 6.0)}), 4326))")]);
+        $h = $branch('Ligne de Branche H', 0.90, 6.0);
+        $serve('Gare Heurtoir', 0.90, $main, $h);
+        DB::table('source_traces')->insert(['source' => 'bdtopo', 'source_ref' => 'heurtoir-h', 'layer' => 'Voie ferrée principale', 'line_id' => $h->id,
+            'seen_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            'geom' => DB::raw("ST_Multi(ST_Transform(ST_MakeLine({$at(0.89, 6.0)}, {$at(0.90, 6.0)}), 4326))")]);
+        $k = Line::factory()->create(['name' => 'Ligne de Branche K', 'code' => null, 'network' => null, 'is_lgv' => false, 'description' => null]);
+        DB::table('line_segments')->insert(['line_id' => $k->id, 'era_id' => $this->eras[2030]->id, 'status' => 'in_service',
+            'traffic_type' => 'mixed', 'is_heritage' => false, 'created_at' => now(), 'updated_at' => now(),
+            'geom' => DB::raw("ST_Transform(ST_MakeLine(ARRAY[{$at(0.15, 300)}, {$at(0.18, 0.0)}, {$at(0.185, 6.0)}, {$at(0.19, 6.0)}]), 4326)")]);
+        $serve('Gare Quai K', 0.19, $main, $k);
 
         $r = collect((new DataInvariants(['lines.junction_gap_lateral']))->run())->keyBy('key')['lines.junction_gap_lateral'];
 

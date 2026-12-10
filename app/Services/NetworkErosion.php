@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Enums\EraChange;
 use App\Support\MapTiles;
-use Illuminate\Support\Facades\Cache;
 
 /**
  * Toutes les ères empilées : chaque tronçon qui a été en service à au moins une décennie, avec
@@ -17,24 +16,11 @@ use Illuminate\Support\Facades\Cache;
 class NetworkErosion
 {
     /**
-     * Tuiles de petite échelle (France entière, une région) mises en cache : ce sont les plus
-     * coûteuses (toutes les ères à la fois) et les mêmes pour tous. Clés bornées par la grille
-     * XYZ jusqu'à ce zoom.
+     * Tuile (z, x, y) de toutes les ères empilées. Mise en cache par la route (MapDataCache::tile, sous la version
+     * de toutes les ères, MapDataCache::stackVersion) : jusqu'au 10/12/2026, gardée dix minutes seulement et
+     * jusqu'au zoom 7, faute de version des données.
      */
-    private const CACHED_MAX_ZOOM = 7;
-
-    private const TILE_TTL = 600;
-
     public function tile(int $z, int $x, int $y): string
-    {
-        if ($z > self::CACHED_MAX_ZOOM) {
-            return $this->computeTile($z, $x, $y);
-        }
-
-        return Cache::remember('era-stack:tile:'.MapTiles::FORMAT.":{$z}:{$x}:{$y}", self::TILE_TTL, fn (): string => $this->computeTile($z, $x, $y));
-    }
-
-    private function computeTile(int $z, int $x, int $y): string
     {
         $open = EraChange::openStatusesSql();
         $geom = MapTiles::lineGeomSql('s.geom', $z);

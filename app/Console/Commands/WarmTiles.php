@@ -19,7 +19,8 @@ use Illuminate\Support\Facades\DB;
  * `GET /api/v1/eras/{year}/tiles/{z}/{x}/{y}.mvt` (MapDataCache::warmTile) : la première visite les trouve.
  *
  * À lancer à la main ou en fin d'application du moteur (aucun cron ni timer sur le PC) : la clé contient la
- * version des données de la carte, un recalcul rend les entrées précédentes inutiles. Seules les tuiles qui
+ * version des données de l'ère (MapDataCache::eraVersion), un recalcul de l'ère rend ses entrées précédentes
+ * inutiles ; une ère que rien n'a changée garde les siennes, qui sont comptées « déjà en cache ». Seules les tuiles qui
  * touchent l'emprise des tracés sont calculées. Le débit est borné : une pause (--pause-ms) entre deux tuiles
  * et un délai maximal par requête (--statement-timeout, secondes). Ne modifie aucune table.
  *
@@ -79,16 +80,22 @@ class WarmTiles extends Command
         $pauseUs = max(0, (int) $this->option('pause-ms')) * 1000;
         $timeout = max(1, (int) $this->option('statement-timeout')) * 1000;
         $tiles = $this->tilesCovering($extent, $maxZoom);
-        $this->info(sprintf('%d ères, %d tuiles par ère et par jeu d\'attributs (zoom 0 à %d), version des données %s.', count($eras), count($tiles), $maxZoom, $cache->version()));
+        // Versions relues maintenant (pas la dernière gardée) : celles que la route donnera aux tuiles.
+        $versions = $cache->refreshEraVersions();
+        $this->info(sprintf('%d ères, %d tuiles par ère et par jeu d\'attributs (zoom 0 à %d).', count($eras), count($tiles), $maxZoom));
 
         $computed = $cached = $failed = $bytes = 0;
         $started = microtime(true);
         foreach ($eras as $year) {
+            $version = $versions[(int) $year]['tiles'] ?? null;
+            if ($version === null) {
+                continue;
+            }
             foreach ($fieldSets as $fields) {
                 foreach ($tiles as [$z, $x, $y]) {
                     $key = "lines:{$year}:{$z}:{$x}:{$y}{$fields->cacheSuffix()}";
                     if ($dry) {
-                        $cache->hasTile($key) && ! $refresh ? $cached++ : $computed++;
+                        $cache->hasTile($key, $version) && ! $refresh ? $cached++ : $computed++;
 
                         continue;
                     }
@@ -99,7 +106,7 @@ class WarmTiles extends Command
 
                                 return $exporter->linesAsMvt($year, $z, $x, $y, $fields);
                             });
-                        }, $refresh);
+                        }, $refresh, $version);
                     } catch (\Throwable $e) {
                         $failed++;
                         $this->warn("Tuile {$year}/{$z}/{$x}/{$y} : {$e->getMessage()}");

@@ -1182,6 +1182,18 @@ export function repeatedPieces(tracks) {
 const MAIN_REF = /^(V?[12]|VU|U)$/i;
 
 /**
+ * Vitesses de la bande : `kmh` y est la vitesse des voies principales (`main_kmh`) quand l'API la dit, sinon la plus forte
+ * vitesse de la section. Les autres vitesses restent dans le tableau.
+ *
+ * @template {{ pk_from_m: number, pk_to_m: number, tracks?: string[]|null, kmh: number, main_kmh?: number|null }} T
+ * @param {T[]} speeds
+ * @returns {T[]}
+ */
+export function bandSpeeds(speeds) {
+    return speeds.map((r) => (r.main_kmh == null ? r : { ...r, kmh: r.main_kmh }));
+}
+
+/**
  * Portions de la bande sans chevauchement : quand deux portions se recouvrent (deux sections parallèles d'une même
  * ligne au RINF), la première dans l'ordre de préférence garde l'endroit, l'autre n'en garde que ce qui reste. Pour
  * les vitesses, celles des voies principales passent d'abord (`tracks`).
@@ -1191,7 +1203,10 @@ const MAIN_REF = /^(V?[12]|VU|U)$/i;
  * @returns {T[]} triées par PK
  */
 export function flattenRanges(ranges) {
-    const rank = (r) => (!r.tracks?.length || r.tracks.some((ref) => MAIN_REF.test(ref)) ? 0 : 1);
+    const rank = (r) =>
+        r.main_kmh != null || !r.tracks?.length || r.tracks.some((ref) => MAIN_REF.test(ref))
+            ? 0
+            : 1;
     const order = ranges
         .map((r, i) => ({ r, i }))
         .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i);
@@ -1384,7 +1399,7 @@ export function routeRows(data) {
     ]);
     // Vitesse et déclivité d'une ligne : celles de la bande (voies principales d'abord, flattenRanges), et pour une ligne
     // de vitesse ou de déclivité, la sienne (celle d'une voie V1S n'est pas remplacée par celle de la voie 1).
-    const speedBand = flattenRanges(data.strip.speeds);
+    const speedBand = flattenRanges(bandSpeeds(data.strip.speeds));
     const gradientBand = flattenRanges(data.strip.gradients);
     return kept.map((r) => ({
         ...r,
@@ -1658,7 +1673,10 @@ export function mergeLayouts(overview, parts) {
         buffer_stops: unique('buffer_stops'),
         milestones: unique('milestones'),
         strip: {
-            speeds: joinRanges(strip('speeds'), (a, b) => a.kmh === b.kmh && sameSource(a, b)),
+            speeds: joinRanges(
+                strip('speeds'),
+                (a, b) => a.kmh === b.kmh && a.main_kmh === b.main_kmh && sameSource(a, b),
+            ),
             gradients: joinRanges(
                 strip('gradients'),
                 (a, b) => a.permille === b.permille && sameSource(a, b),
