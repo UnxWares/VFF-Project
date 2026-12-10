@@ -351,8 +351,10 @@ class GeoController extends Controller
      * → 304 tant que les données de l'ère n'ont pas changé) et arrive compressée (gzip)
      * si le client l'accepte. Chaque ère a sa version des données : un recalcul de
      * l'ère courante ne change ni l'`ETag` ni la version des ères passées.
-     * `Cache-Control` vaut un jour quand l'adresse porte un paramètre `v` (version des
-     * données, comme le fait la carte VFF), une minute sinon.
+     * `Cache-Control` vaut un an, immuable (`immutable`), quand l'adresse porte la
+     * version actuelle des données de l'ère (`v`, comme le fait la carte VFF : elle la
+     * lit dans les props `eras[].tiles_version` de la page `/maps`) ; un jour pour une
+     * autre valeur de `v` ; une minute sans `v`.
      *
      * **Tuile allégée** (`fields=map`) : seulement les propriétés que lit la carte du site
      * (`line_slug`, `line_name`, `line_code`, `is_lgv`, `is_threatened`, `network`,

@@ -29,8 +29,9 @@ use Illuminate\Support\Facades\DB;
  *   ligne ou de gare modifiée ne périment plus le cache des 20 autres ères. La version globale (version())
  *   reste celle des réponses qui lisent tout (liste d'une emprise, « Qu'y avait-il ici ? », chiffres).
  * - **Navigateur** : ETag tiré de la version (le serveur répond 304 sans rien recalculer), corps envoyé
- *   compressé quand le client l'accepte, Cache-Control long (un jour) quand l'adresse porte la version
- *   des données de la page (`?v=`), une minute sinon.
+ *   compressé quand le client l'accepte. Cache-Control : un an, immuable, quand l'adresse porte la version
+ *   actuelle des données de la ressource (`?v=`, donnée par la page /maps) ; un jour pour une autre
+ *   version (page ouverte avant un recalcul) ; une minute sans version (clients de l'API).
  */
 final class MapDataCache
 {
@@ -53,7 +54,10 @@ final class MapDataCache
      */
     public const ERA_VERSIONS_STALE_TTL = 3600;
 
-    /** Cache-Control d'une adresse versionnée (`?v=`) : elle change quand les données changent. */
+    /** Cache-Control d'une adresse qui porte la version actuelle des données (`?v=`) : elle n'est plus jamais servie autrement. */
+    public const CURRENT_MAX_AGE = 31_536_000;
+
+    /** Cache-Control d'une adresse qui porte une autre version (page ouverte avant un recalcul). */
     public const VERSIONED_MAX_AGE = 86_400;
 
     /** Cache-Control d'une adresse sans version (clients de l'API). */
@@ -296,9 +300,17 @@ final class MapDataCache
         return $response->setContent((string) gzdecode($packed));
     }
 
-    /** Cache-Control d'une réponse demandée avec `?v=$asked` : un jour avec une version, une minute sans. */
+    /**
+     * Cache-Control d'une réponse dont les données ont la version `$version`, demandée avec `?v=$asked` : un an et
+     * immuable si l'adresse porte cette version (elle ne servira jamais d'autres données, une nouvelle version
+     * change l'adresse), un jour pour une autre version, une minute sans version.
+     */
     public static function cacheControl(mixed $asked, string $version): string
     {
+        if ($asked === $version) {
+            return 'public, max-age='.self::CURRENT_MAX_AGE.', immutable';
+        }
+
         return 'public, max-age='.($asked === null ? self::PLAIN_MAX_AGE : self::VERSIONED_MAX_AGE);
     }
 

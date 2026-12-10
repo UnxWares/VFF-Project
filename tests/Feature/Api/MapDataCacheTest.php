@@ -220,6 +220,19 @@ class MapDataCacheTest extends TestCase
         $this->get(self::STATIONS.'?v=1700000000-42')->assertOk()->assertHeader('Cache-Control', 'max-age=86400, public');
     }
 
+    public function test_the_address_of_the_current_version_is_immutable(): void
+    {
+        $cache = app(MapDataCache::class);
+        $immutable = 'immutable, max-age=31536000, public';
+
+        $this->get(self::TILE.'?fields=map&v='.$cache->eraVersion(2030))->assertOk()->assertHeader('Cache-Control', $immutable);
+        $this->get(self::STATIONS.'?v='.$cache->stationsVersion(2030))->assertOk()->assertHeader('Cache-Control', $immutable);
+        $this->get('/api/v1/eras/1960/compare/2030/tiles/8/129/88.mvt?v='.$cache->compareVersion(1960, 2030))
+            ->assertOk()->assertHeader('Cache-Control', $immutable);
+        // La version d'une autre ressource n'est pas la sienne : un jour seulement.
+        $this->get(self::STATIONS.'?v='.$cache->eraVersion(2030))->assertOk()->assertHeader('Cache-Control', 'max-age=86400, public');
+    }
+
     public function test_the_map_page_gives_each_era_the_version_of_its_tiles_and_stations(): void
     {
         $cache = app(MapDataCache::class);
