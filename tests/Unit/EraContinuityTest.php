@@ -117,8 +117,12 @@ class EraContinuityTest extends TestCase
         $this->assertSame('1981-09-27', EraContinuity::junctionOpening([
             [317, '1856-01-01', false], [831, '1992-12-13', true], [831, '1981-09-27', true], [831, '1992-12-13', true],
         ]));
-        // Entre deux lignes classiques : la plus récente n'est qu'une borne trop ancienne (RER D).
+        // Courte section entre deux lignes classiques : la plus récente n'est qu'une borne trop ancienne (RER D).
         $this->assertNull(EraContinuity::junctionOpening([[30, '1846-06-20', false], [422, '1849-07-05', false]]));
+        // Ouvrage nommé « Raccordement… » (décision du 10/12/2026) : au plus tôt avec la plus récente.
+        $this->assertSame('1849-07-05', EraContinuity::junctionOpening([[30, '1846-06-20', false], [422, '1849-07-05', false]], namedJunction: true));
+        $this->assertNull(EraContinuity::junctionOpening([[30, '1846-06-20', false], [null, null, false]], namedJunction: true));
+        $this->assertNull(EraContinuity::junctionOpening([[30, '1846-06-20', false]], namedJunction: true));
         // Une extrémité ne touche aucune ligne datée, ou une seule extrémité : pas de date.
         $this->assertNull(EraContinuity::junctionOpening([[317, '1856-01-01', false], [null, null, false]]));
         $this->assertNull(EraContinuity::junctionOpening([[317, '1856-01-01', false], [831, null, true]]));

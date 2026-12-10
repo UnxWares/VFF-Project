@@ -337,18 +337,22 @@ class EraContinuity
     /**
      * Ouverture d'un raccordement jamais daté, d'après les lignes qu'il relie : pour chaque
      * extrémité libre, [ligne touchée, date de cette ligne à cet endroit (Y-m-d) ou null,
-     * ligne à grande vitesse ?]. Seulement s'il dessert une LGV (sinon null : entre deux
-     * lignes classiques, la plus récente n'est qu'une borne souvent fausse de décennies).
-     * Une ligne touchée par plusieurs extrémités compte pour sa date la plus ancienne (elle
-     * existait là dès cette date) ; le raccordement ne peut pas être plus ancien que la plus
-     * récente des lignes reliées (borne inférieure, confiance basse). Il faut au moins deux
+     * ligne à grande vitesse ?]. Une ligne touchée par plusieurs extrémités compte pour sa
+     * date la plus ancienne (elle existait là dès cette date) ; le raccordement ne peut pas
+     * être plus ancien que la plus récente des lignes reliées : il ouvre AU PLUS TÔT avec
+     * elle (borne inférieure DÉDUITE, jamais une date sourcée). Il faut au moins deux
      * extrémités, toutes datées (sinon null : on ne sait pas ce qu'il relie).
+     *
+     * $namedJunction : ouvrage nommé « Raccordement… » (décision du 10/12/2026, 177 lignes
+     * présentes seulement sur la carte actuelle). Une autre courte section n'est datée ainsi
+     * que si elle dessert une LGV : entre deux lignes classiques, la plus récente n'est qu'une
+     * borne souvent fausse de décennies (tunnels urbains comme le RER D).
      *
      * @param  list<array{0: ?int, 1: ?string, 2?: bool}>  $ends
      */
-    public static function junctionOpening(array $ends): ?string
+    public static function junctionOpening(array $ends, bool $namedJunction = false): ?string
     {
-        if (count($ends) < 2 || ! array_filter($ends, fn ($e) => $e[2] ?? false)) {
+        if (count($ends) < 2 || (! $namedJunction && ! array_filter($ends, fn ($e) => $e[2] ?? false))) {
             return null;
         }
         $byLine = [];

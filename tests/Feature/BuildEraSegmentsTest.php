@@ -490,6 +490,38 @@ class BuildEraSegmentsTest extends TestCase
         $this->assertEqualsWithDelta(15.2, array_sum($this->km($placed, 2030)), 0.3);
     }
 
+    public function test_undated_junction_between_two_classic_lines_opens_with_the_later_one(): void
+    {
+        // 830366 Lyon-Guillotière - Lyon-Part-Dieu, 562300 Saint-Pierre-des-Corps vers Nantes... : jamais
+        // datés, présents seulement en 2030. Ouverture déduite : au plus tôt avec la plus récente des
+        // lignes reliées (1965), jamais une date sourcée (rien n'est écrit dans line_events).
+        $older = $this->line('Ligne de November à Oscar');
+        $newer = $this->line('Ligne de Papa à Quebec');
+        $this->event($older, 'opening', '1900-01-01');
+        $this->event($newer, 'opening', '1965-06-01');
+        $junction = $this->connector('Raccordement de Romeo', $older, $newer, 2.10);
+        // Raccordement que SNCF Réseau dit neutralisé (La Chapelle-Saint-Denis, Les Vallées) : on ignore
+        // aussi quand il a fermé, pas d'ouverture déduite (il vivrait sans preuve jusqu'en 2020).
+        $neutralised = $this->connector('Raccordement de Sierra', $older, $newer, 2.15, '994300');
+        DB::table('sncf_line_geometries')->insert(['code_ligne' => '994300', 'libelle' => 'Neutralisée', 'created_at' => now(), 'updated_at' => now(),
+            'geom' => DB::raw(sprintf("ST_GeomFromText('LINESTRING(2.15 %F, 2.15 %F)', 4326)", $older->getAttribute('ref_lat'), $newer->getAttribute('ref_lat')))]);
+        $this->ignInService($neutralised, 2.15, $older->getAttribute('ref_lat'), $newer->getAttribute('ref_lat'));
+        // Raccordement d'une famille de code de LGV (005390 Vendenheim, LGV Est) entre deux lignes classiques :
+        // jamais plus ancien que sa LGV, pas daté sans extrémité sur elle.
+        $this->line('Ligne de Paris à Tango (LGV)', ['code' => '989000', 'is_lgv' => true]);
+        $highSpeed = $this->connector('Raccordement de Tango', $older, $newer, 2.05, '989390');
+
+        $this->build();
+
+        $this->assertSame([], $this->km($junction, 1960));
+        $this->assertSame(['in_service/mixed'], array_keys($this->km($junction, 1970)));
+        $this->assertSame(0, DB::table('line_events')->where('line_id', $junction->id)->count());
+        $this->assertSame([], $this->km($neutralised, 2020));
+        $this->assertSame([], $this->km($highSpeed, 2020));
+        $this->assertSame(['in_service/unknown'], array_keys($this->km($highSpeed, 2030)));
+        $this->assertSame(['abandoned/unknown'], array_keys($this->km($neutralised, 2030)));
+    }
+
     // ─── Fabrique ────────────────────────────────────────────────────────
 
     /**
@@ -572,6 +604,21 @@ class BuildEraSegmentsTest extends TestCase
         $wkt = $lon === null ? sprintf('LINESTRING(2.0 %F, 2.2 %F)', $lat, $lat) : sprintf('LINESTRING(%F %F, %F %F)', $lon, $lat1, $lon, $lat2);
         DB::table('source_traces')->insert(['source' => 'bdtopo', 'source_ref' => "bdtopo-{$line->id}", 'layer' => 'Voie ferrée principale',
             'properties' => json_encode(['etat_de_l_objet' => 'En service']), 'seen_at' => now(), 'geom' => DB::raw("ST_GeomFromText('{$wkt}', 4326)")]);
+    }
+
+    /** Ligne nord-sud à la longitude $lon, d'une ligne de test à l'autre (extrémités posées sur leur axe). */
+    private function connector(string $name, Line $from, Line $to, float $lon, ?string $code = null): Line
+    {
+        $line = Line::factory()->create(['name' => $name, 'code' => $code, 'network' => 'principal', 'is_lgv' => false, 'gauge_mm_default' => 1435]);
+        $geom = sprintf("ST_GeomFromText('MULTILINESTRING((%F %F, %F %F))', 4326)", $lon, $from->getAttribute('ref_lat'), $lon, $to->getAttribute('ref_lat'));
+        $length = (int) round(abs($to->getAttribute('ref_lat') - $from->getAttribute('ref_lat')) * 111_200);
+        $now = now();
+        DB::table('line_reference_geometries')->insert(['line_id' => $line->id, 'length_m' => $length, 'sources' => '[]',
+            'geom' => DB::raw($geom), 'created_at' => $now, 'updated_at' => $now]);
+        DB::table('line_reference_parts')->insert(['line_id' => $line->id, 'source' => 'osm', 'source_trace_ids' => '[]', 'length_m' => $length,
+            'geom' => DB::raw($geom), 'created_at' => $now, 'updated_at' => $now]);
+
+        return $line;
     }
 
     private function multi(float $lon1, float $lon2, float $lat): string
