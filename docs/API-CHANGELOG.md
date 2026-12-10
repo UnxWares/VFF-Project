@@ -5,6 +5,15 @@ Les entrées sont datées, la plus récente en premier. Un champ n'est retiré q
 spécification OpenAPI, `@deprecated` dans le schéma GraphQL) et annoncé ici. Un test (`ApiContractTest`) compare l'API à un instantané
 versionné (`tests/Fixtures/api-contract.json`) et échoue si un champ, un paramètre ou une valeur disparaît sans cette annonce.
 
+## 10/12/2026
+
+### Ajouts
+
+- Schéma des voies : `strip.speeds[].main_kmh`, vitesse maximale des seules voies principales de la section (`V1`, `V2`,
+  voie unique), celle que montre la bande du schéma ; `null` quand aucune voie principale n'a de vitesse déclarée (la bande
+  retombe alors sur `kmh`). `kmh` ne change pas (plus forte vitesse de toutes les voies de la section). Paris-Austerlitz :
+  `kmh` 90 (voies MVI, ST, V2TER), `main_kmh` 30 (V1, V2). GraphQL `TrackLayoutSpeed.main_kmh` ; MCP `line_track_layout`.
+
 ## 25/11/2026
 
 ### Ajouts

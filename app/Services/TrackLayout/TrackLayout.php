@@ -229,7 +229,7 @@ final class TrackLayout
             'milestones' => self::shape('milestones', $pointFilter($merged['milestones'])),
             // `tracks` : voies auxquelles la vitesse ou la déclivité s'applique (références courtes), null quand la source
             // ne le dit pas.
-            'strip' => ['speeds' => array_map(fn (array $r): array => ['pk_from_m' => $r['pk_from_m'], 'pk_to_m' => $r['pk_to_m'], 'kmh' => $r['kmh'],
+            'strip' => ['speeds' => array_map(fn (array $r): array => ['pk_from_m' => $r['pk_from_m'], 'pk_to_m' => $r['pk_to_m'], 'kmh' => $r['kmh'], 'main_kmh' => array_key_exists('main_kmh', $r) ? $r['main_kmh'] : $r['kmh'],
                 'tracks' => $r['tracks'] ?? null, 'source' => $r['source']], $rangeFilter($merged['speeds'])),
                 'gradients' => array_map(fn (array $r): array => ['pk_from_m' => $r['pk_from_m'], 'pk_to_m' => $r['pk_to_m'], 'permille' => $r['permille'],
                     'tracks' => $r['tracks'] ?? null, 'source' => $r['source'], 'precision' => $r['precision'] ?? null], $rangeFilter($merged['gradients']))],

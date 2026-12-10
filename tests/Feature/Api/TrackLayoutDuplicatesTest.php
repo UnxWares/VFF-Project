@@ -65,8 +65,8 @@ class TrackLayoutDuplicatesTest extends TestCase
                 // Track 1 of the station, centred on its PK: the line track 1 itself.
                 self::track('r:st-v1', 'rinf', 'V1', -200, 200, 'running', ['precision' => 'approximate', 'op_id' => 'r:op', 'platform' => true]),
             ],
-            'speeds' => [['pk_from_m' => 0, 'pk_to_m' => 1000, 'kmh' => 90, 'tracks' => ['V1', 'V2'], 'source' => 'rinf'],
-                ['pk_from_m' => 0, 'pk_to_m' => 1000, 'kmh' => 60, 'tracks' => ['V1BIS'], 'source' => 'rinf']],
+            'speeds' => [['pk_from_m' => 0, 'pk_to_m' => 1000, 'kmh' => 90, 'main_kmh' => 90, 'tracks' => ['V1', 'V2'], 'source' => 'rinf'],
+                ['pk_from_m' => 0, 'pk_to_m' => 1000, 'kmh' => 60, 'main_kmh' => 60, 'tracks' => ['V1BIS'], 'source' => 'rinf']],
             'covered' => ['tracks' => [[0, 1000]]],
         ]);
         $osm = self::source('osm', [

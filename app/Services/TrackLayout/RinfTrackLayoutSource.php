@@ -100,6 +100,7 @@ final class RinfTrackLayoutSource implements TrackLayoutSource
             $increasing = (int) $s->pk_end_m >= (int) $s->pk_start_m;
             $max = null;
             $fastest = [];
+            $mainMax = null;
             $profile = null;
             /** @var array<string, list<array<string, mixed>>> $profiles profil déclaré de chaque voie, par référence courte */
             $profiles = [];
@@ -120,6 +121,9 @@ final class RinfTrackLayoutSource implements TrackLayoutSource
                     $fastest = $max === null || $kmh > $max ? [RinfDataset::shortTrackRef((string) $t->ref)]
                         : ($kmh === $max ? [...$fastest, RinfDataset::shortTrackRef((string) $t->ref)] : $fastest);
                     $max = max($max ?? 0, $kmh);
+                    if (preg_match('/^(V[12]|VU)$/', RinfDataset::shortTrackRef((string) $t->ref)) === 1) {
+                        $mainMax = max($mainMax ?? 0, $kmh);
+                    }
                 }
                 // Profil de la voie qui suit le sens de la section (sinon celle des deux sens).
                 if ($t->gradient_profile !== null) {
@@ -131,7 +135,7 @@ final class RinfTrackLayoutSource implements TrackLayoutSource
                 }
             }
             if ($max !== null) {
-                $speeds[] = ['pk_from_m' => $from, 'pk_to_m' => $to, 'kmh' => $max, 'tracks' => self::sortedRefs($fastest), 'source' => 'rinf'];
+                $speeds[] = ['pk_from_m' => $from, 'pk_to_m' => $to, 'kmh' => $max, 'main_kmh' => $mainMax, 'tracks' => self::sortedRefs($fastest), 'source' => 'rinf'];
             }
             foreach ($profile ?? [] as $g) {
                 $a = max($from, (int) $g['pk_from_m']);
