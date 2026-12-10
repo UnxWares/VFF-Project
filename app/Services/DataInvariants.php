@@ -1096,6 +1096,8 @@ class DataInvariants
      *     plus tardives, sont des gares plus anciennes ;
      *  3. un écart de STATION_OPENED_TOLERANCE_DAYS jours au plus (dates au jour des deux côtés) est toléré :
      *     inauguration la veille de l'ouverture au public.
+     *  4. l'ouverture d'une section au seul fret (opening_freight) est une ouverture de la ligne : la gare de Bédarieux, mise en service
+     *     le 20/09/1858 avec la section de Béziers à Bédarieux ouverte aux marchandises ce jour-là, n'est pas ouverte avant sa ligne.
      *
      * @return array{count: int, examples: list<string>}
      */
@@ -1109,7 +1111,7 @@ class DataInvariants
             SELECT s.id, s.name, s.opened_at, MIN(le.event_date) AS line_opening, s.id AS sort
             FROM stations s
             JOIN station_lines sl ON sl.station_id = s.id AND {$counted}
-            JOIN line_events le ON le.line_id = sl.line_id AND le.type IN ('opening', 'opening_passenger') AND le.date_precision = 'day'
+            JOIN line_events le ON le.line_id = sl.line_id AND le.type IN ('opening', 'opening_passenger', 'opening_freight') AND le.date_precision = 'day'
                  AND le.section_resolution IN ('trace', 'places') AND {$cover}
             WHERE s.opened_at IS NOT NULL AND s.opened_precision = 'day' AND COALESCE(s.provenance->>'opened_at', '') NOT LIKE 'inferred:%'
               AND COALESCE(s.provenance->>'kind', '') = ''

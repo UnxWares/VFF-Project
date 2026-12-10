@@ -275,4 +275,115 @@ return [
         'quote' => 'La section complémentaire, reliant Chalon-sur-Saône à Lyon-Vaise, ouvrit trois ans plus tard, le 10 juillet 1854.',
         'reason' => 'section Chalon-sur-Saône - Lyon-Vaise ouverte le 10 juillet 1854 (article de la ligne et article de la gare de Lyon-Vaise)',
     ],
+
+    // ── Chantier invariants-gares du 10/12/2026 (rapport storage/app/reports/agents/jour-1012/invariants-gares.md) :
+    // sections datées au jour par l'article de la ligne ou de la gare, absentes des événements de la ligne ──
+
+    // 003000 Longueville - Esternay : l'embranchement de Longueville à Provins ouvre le 11 décembre 1858 ; seule la section
+    // Provins - Esternay (17 juillet 1878, date de la loi qui autorise le prolongement) et l'année 1858 de Wikidata figuraient.
+    [
+        'line' => '003000',
+        'action' => 'add',
+        'type' => 'opening',
+        'date' => '1858-12-11',
+        'precision' => 'day',
+        'from' => 'Longueville',
+        'to' => 'Provins',
+        'source_url' => $wp('Ligne de Longueville à Esternay', 235342288),
+        'quote' => 'le 11 décembre 1858, l\'embranchement vers Provins, long de sept kilomètres, est ouvert au trafic',
+        'reason' => 'embranchement de Longueville à Provins ouvert au trafic le 11 décembre 1858, vingt ans avant le prolongement vers Esternay (article de la ligne et article de la gare de Provins)',
+    ],
+
+    // 682000 Auxy-Juranville - Bourges : la section de Beaune-la-Rolande à Argent (19 mai 1884) manquait ; seule Argent - Bourges
+    // (15 juin 1885) était datée au jour.
+    [
+        'line' => '682000',
+        'action' => 'add',
+        'type' => 'opening',
+        'date' => '1884-05-19',
+        'precision' => 'day',
+        'from' => 'Beaune-la-Rolande',
+        'to' => 'Argent',
+        'source_url' => $wp('Ligne d\'Auxy - Juranville à Bourges', 240777187),
+        'quote' => 'C\'est cette dernière compagnie qui a ouvert la section de Beaune-la-Rolande à Argent le 19 mai 1884',
+        'reason' => 'section de Beaune-la-Rolande à Argent ouverte le 19 mai 1884 par la Compagnie du chemin de fer de Paris à Orléans, un an avant celle d\'Argent à Bourges (article de la ligne et article de la gare d\'Argent-sur-Sauldre)',
+    ],
+
+    // 723000 Le Monastier - La Bastide-Saint-Laurent : la section du Monastier à Mende (3 mai 1884) manquait ; seule Mende - La Bastide
+    // (6 octobre 1902) était datée au jour.
+    [
+        'line' => '723000',
+        'action' => 'add',
+        'type' => 'opening',
+        'date' => '1884-05-03',
+        'precision' => 'day',
+        'from' => 'Le Monastier',
+        'to' => 'Mende',
+        'source_url' => $wp('Gare de Mende', 235795184),
+        'quote' => 'La gare de Mende est mise en service le 3 mai 1884, lors de l\'ouverture de la section du Monastier à Mende.',
+        'reason' => 'section du Monastier à Mende ouverte le 3 mai 1884, dix-huit ans avant le prolongement de Mende à La Bastide (article de la gare de Mende)',
+    ],
+
+    // 330000 Saint-Denis - Dieppe : Pontoise - Gisors ouvre le 4 octobre 1868 (article de la ligne) ; le 10 octobre 1868 d'OpenHistoricalMap
+    // n'a pas de source et plaçait les sept gares de la section après leur propre ouverture.
+    [
+        'line' => '330000',
+        'action' => 'add',
+        'type' => 'opening',
+        'date' => '1868-10-04',
+        'precision' => 'day',
+        'from' => 'Pontoise',
+        'to' => 'Gisors',
+        'source_url' => $wp('Ligne de Saint-Denis à Dieppe', 239854982),
+        'quote' => 'La ligne atteint Gisors le 4 octobre 1868',
+        'reason' => 'section de Pontoise à Gisors mise en service le 4 octobre 1868 (article de la ligne)',
+    ],
+    [
+        'line' => '330000',
+        'action' => 'neutralize',
+        'match' => ['source' => 'ohm', 'type' => 'opening', 'date' => '1868-10-10', 'from' => 'Gisors'],
+        'label' => 'Date d\'OpenHistoricalMap de Pontoise - Gisors (le 10 octobre), contredite par l\'article de la ligne (4 octobre 1868)',
+        'source_url' => $wp('Ligne de Saint-Denis à Dieppe', 239854982),
+        'quote' => 'La ligne atteint Gisors le 4 octobre 1868',
+        'reason' => 'la section de Pontoise à Gisors ouvre le 4 octobre 1868 (article de la ligne) ; le 10 octobre d\'OpenHistoricalMap n\'a pas de source',
+    ],
+
+    // 203000 Longwy - Villerupt-Micheville : ouverture le 13 avril 1878 (articles des gares de Saulnes, Hussigny-Godbrange et
+    // Villerupt-Micheville) ; le 25 avril 1878 d'OpenHistoricalMap n'a pas de source.
+    [
+        'line' => '203000',
+        'action' => 'add',
+        'type' => 'opening',
+        'date' => '1878-04-13',
+        'precision' => 'day',
+        'from' => 'Longwy',
+        'to' => 'Villerupt - Micheville',
+        'source_url' => $wp('Gare de Saulnes', 209647637),
+        'quote' => 'La gare de Saulnes est mise en service le 13 avril 1878, lors de l\'ouverture de la ligne de Longwy à Villerupt-Micheville',
+        'reason' => 'ligne de Longwy à Villerupt-Micheville ouverte le 13 avril 1878 (articles des gares de Saulnes, de Hussigny-Godbrange, oldid 235032174, et de Villerupt-Micheville, oldid 239539153)',
+    ],
+    [
+        'line' => '203000',
+        'action' => 'neutralize',
+        'match' => ['source' => 'ohm', 'type' => 'opening', 'date' => '1878-04-25', 'from' => 'Longwy'],
+        'label' => 'Date d\'OpenHistoricalMap de Longwy - Villerupt-Micheville (le 25 avril), contredite par trois articles de gares (13 avril 1878)',
+        'source_url' => $wp('Gare de Saulnes', 209647637),
+        'quote' => 'La gare de Saulnes est mise en service le 13 avril 1878, lors de l\'ouverture de la ligne de Longwy à Villerupt-Micheville',
+        'reason' => 'trois articles de gares de la ligne donnent le 13 avril 1878 ; le 25 avril d\'OpenHistoricalMap n\'a pas de source',
+    ],
+
+    // 905000 Lyon - Grenoble : Le Grand-Lemps - Rives ouvre le 24 décembre 1860 (article de la ligne) ; les dates d'OpenHistoricalMap
+    // de cette partie (2 janvier 1861 et 8 janvier 1862) sont postérieures et sans source.
+    [
+        'line' => '905000',
+        'action' => 'add',
+        'type' => 'opening',
+        'date' => '1860-12-24',
+        'precision' => 'day',
+        'from' => 'Le Grand-Lemps',
+        'to' => 'Rives',
+        'source_url' => $wp('Ligne de Lyon-Perrache P1 à Marseille-Saint-Charles (via Grenoble)', 241143131),
+        'quote' => 'Du Grand-Lemps à Rives le 24 décembre 1860.',
+        'reason' => 'section du Grand-Lemps à Rives ouverte le 24 décembre 1860 (article de la ligne)',
+    ],
 ];

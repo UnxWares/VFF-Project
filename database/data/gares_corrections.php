@@ -74,6 +74,18 @@ return [
     // (voies narrow_gauge) : gares ouvertes, touristiques ; certitude par la règle
     // StationLineCoverage::attestedToday (source relevée aujourd'hui), pas de correction.
 
+    // Clermain : l'ouverture du 22/08/1870 d'OpenHistoricalMap précède de quatre ans la déclaration d'utilité publique
+    // de la ligne (8 janvier 1874) : ce n'est pas une ouverture de la gare, la date de la ligne reprend (invariant
+    // stations.ohm_opened_before_lines, chantier invariants-gares du 10/12/2026).
+    [
+        'station' => ['name' => 'Clermain', 'near' => [4.5788017, 46.3662372, 0.2]],
+        'action' => 'neutralize',
+        'match' => ['source' => 'ohm', 'type' => 'opening', 'date' => '1870-08-22'],
+        'source_url' => $wp('Ligne de Pouilly-sous-Charlieu à Clermain', 228616412),
+        'quote' => 'Cette ligne a été déclarée d\'utilité publique le 8 janvier 1874',
+        'reason' => 'le 22/08/1870 d\'OpenHistoricalMap précède la déclaration d\'utilité publique de la ligne (1874) : pas une ouverture de la gare',
+    ],
+
     // ── 2. Conflits de dates de fermeture ────────────────────────────────────────────
 
     // Beuzeville (Eure) : la section Glos-Montfort - Pont-Audemer - Quetteville est fermée aux voyageurs
@@ -7200,11 +7212,11 @@ return [
         'station' => ['name' => 'Pont-St-Vincent', 'uic' => '87141523'],
         'action' => 'add',
         'type' => 'opening',
-        'date' => '1872-11-11',
+        'date' => '1872-11-18',
         'precision' => 'day',
-        'source_url' => $wp('Gare de Pont-Saint-Vincent', 241364429),
-        'quote' => 'L\'histoire de la gare de Pont-Saint-Vincent débute le 11 novembre 1872, avec l\'ouverture de la première partie de la',
-        'reason' => 'article de la gare « Gare de Pont-Saint-Vincent » (oldid 241364429) : ouverture de la première partie de la ligne de Jarville-la-Malgrange à Vézelise le 11 novembre 1872. Remplace le 18/11/1872 déduit de la ligne. Confiance moyenne.',
+        'source_url' => $wp('Ligne de Jarville-la-Malgrange à Mirecourt', 235342174),
+        'quote' => 'Cette section a été ouverte à l\'exploitation le 18 novembre 1872',
+        'reason' => 'article de la ligne (oldid 235342174), qui cite les rapports du conseil général de Meurthe-et-Moselle (année 1873) : mise en service de Nancy à Vézelise le 18 novembre 1872. L\'article de la gare (oldid 241364429) donne le 11 novembre 1872 pour la même section : la meilleure source l\'emporte (chantier invariants-gares, 10/12/2026).',
     ],
 
     // ── 46. Rattachements à Wikidata (23/11/2026, rapport storage/app/reports/agents/aprem-2111/wikidata-gares.md) ──────────────────────────────────

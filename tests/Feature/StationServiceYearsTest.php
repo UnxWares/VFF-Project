@@ -244,6 +244,39 @@ class StationServiceYearsTest extends TestCase
         $this->assertSame(0, $this->violations('stations.opened_before_lines'));
     }
 
+    /**
+     * Bédarieux : mise en service le 20/09/1858 avec la section de Béziers à Bédarieux, ouverte aux marchandises ce jour-là
+     * (voyageurs le 01/09/1859) : l'ouverture au fret d'une section est une ouverture de la ligne.
+     */
+    public function test_opened_before_lines_counts_a_freight_opening_of_the_line(): void
+    {
+        $station = $this->station('Fret', 2.05, 4_000, [], 1869, null);
+        DB::table('stations')->where('id', $station->id)->update(['opened_at' => '1869-05-20', 'opened_precision' => 'day']);
+        $this->assertSame(1, $this->violations('stations.opened_before_lines'));
+
+        DB::table('line_events')->insert(['line_id' => $this->line->id, 'type' => 'opening_freight', 'event_date' => '1869-05-20', 'date_precision' => 'day',
+            'description' => 'Ouverture au fret', 'confidence' => 'high', 'section_resolution' => 'trace', 'created_at' => now(), 'updated_at' => now()]);
+        $this->assertSame(0, $this->violations('stations.opened_before_lines'));
+    }
+
+    /**
+     * Chailvet-Urcel : la date OSM du 02/06/1862, neutralisée par une correction (son événement disparaît), restait sur la
+     * fiche (vff:consolidate-stations l'y avait copiée) et contredisait la section de la ligne (1866) : la date déduite des
+     * lignes la remplace au passage de vff:build-station-eras.
+     */
+    public function test_a_neutralized_source_opening_no_longer_stays_on_the_station_sheet(): void
+    {
+        $station = $this->station('Neutralisée', 2.05, 4_000, [], 1869, null);
+        DB::table('stations')->where('id', $station->id)->update(['opened_at' => '1862-06-02', 'opened_precision' => 'day',
+            'provenance' => json_encode(['status' => 'sncf', 'opened_at' => 'osm'])]);
+
+        $this->artisan('vff:build-station-eras', ['--today' => '2026-10-20'])->assertSuccessful();
+
+        $row = DB::table('stations')->where('id', $station->id)->first(['opened_at', 'provenance']);
+        $this->assertSame('1869-06-01', substr((string) $row->opened_at, 0, 10));
+        $this->assertSame('inferred:line_event', json_decode((string) $row->provenance, true)['opened_at']);
+    }
+
     public function test_opened_before_lines_tolerates_a_few_days(): void
     {
         // Ligne du 01/06/1869 : la veille, 3 jours avant (inauguration) tolérés ; 4 jours avant signalé.

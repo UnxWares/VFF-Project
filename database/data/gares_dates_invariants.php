@@ -40,4 +40,22 @@ return array_map(fn (array $g) => [
     ['Nuits-sous-Ravières', 'Q2360723', 'Ligne de Paris-Lyon à Marseille-Saint-Charles', 241214704, '1851-06-22',
         'L\'inauguration de la section de ligne de Tonnerre à Dijon eut lieu le 1 juin 1851 et l\'ouverture au public le 22 juin 1851.',
         'la gare est sur la section de Tonnerre à Dijon (PK 224,8) ; l\'article de la gare (oldid 240915301) : « La section de Tonnerre à Dijon de la ligne de Paris à Lyon est mise en service par la compagnie éponyme en juin 1851 ». Remplace l\'année 1849 de Wikidata (ouverture de Paris à Tonnerre, avant la gare)'],
+    // Chantier invariants-gares du 10/12/2026 (rapport storage/app/reports/agents/jour-1012/invariants-gares.md) : la date de la gare
+    // contredisait celle de l'article de sa ligne ; la meilleure source l'emporte (article de la ligne, qui cite le Journal officiel,
+    // Palau ou les rapports du conseil général, et accord des gares voisines de la même section).
+    ['Monthermé', 'Q3097079', 'Ligne de Soissons à Givet', 238979443, '1862-04-28', 'De Nouzonville à Givet, le 28 avril 1862.',
+        'l\'article de la gare (le 16 avril 1862) reprend la date de la section de Soissons à Reims ; la section de Nouzonville à Givet, qui porte la gare, ouvre le 28 avril 1862'],
+    ['Deville', 'Q3096359', 'Ligne de Soissons à Givet', 238979443, '1862-04-28', 'De Nouzonville à Givet, le 28 avril 1862.',
+        'l\'article de la gare (le 16 avril 1862) reprend la date de la section de Soissons à Reims ; la section de Nouzonville à Givet, qui porte la gare, ouvre le 28 avril 1862'],
+    ['Revin', 'Q3097401', 'Ligne de Soissons à Givet', 238979443, '1862-04-28', 'De Nouzonville à Givet, le 28 avril 1862.',
+        'l\'article de la gare (le 16 avril 1862) reprend la date de la section de Soissons à Reims ; la section de Nouzonville à Givet, qui porte la gare, ouvre le 28 avril 1862'],
+    ['Niederbronn-les-Bains', 'Q1105334', 'Ligne de Haguenau à Hargarten - Falck', 240341960, '1864-12-19',
+        'La section Haguenau - Niederbronn-les-Bains a été mise en service le 19 décembre 1864',
+        'l\'article de la gare (le 19 septembre 1864) est seul de la section : les gares voisines (Mertzwiller, Mietesheim, Gundershoffen, Reichshoffen-Usines, Reichshoffen-Ville) et l\'article de la ligne, qui cite les rapports du conseil général, donnent le 19 décembre 1864'],
+    ['Vézelise', 'Q3098048', 'Ligne de Jarville-la-Malgrange à Mirecourt', 235342174, '1872-11-18',
+        'Cette section a été ouverte à l\'exploitation le 18 novembre 1872',
+        'l\'article de la gare (le 11 novembre 1872) contredit celui de la ligne, qui cite les rapports du conseil général de Meurthe-et-Moselle (année 1873) : mise en service de Nancy à Vézelise le 18 novembre 1872'],
+    ['Curchy-Dreslincourt', 'Q2240322', 'Gare de Ham (Somme)', 236978543, '1867-07-01',
+        'Elle met en service la section d\'Amiens à Tergnier via la gare de Ham',
+        'la date de Wikidata (1er juin 1867, sans article de la gare daté) précède d\'un mois la mise en service de la section d\'Amiens à Tergnier (1er juillet 1867, article de la gare de Ham)'],
 ]);
