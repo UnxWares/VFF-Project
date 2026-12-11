@@ -139,7 +139,11 @@ final class CommonsAllowlist
         }
         // Commande brute : le préfixe des clés du client (database.redis.options.prefix) n'y est pas appliqué.
         $key = (string) config('database.redis.options.prefix').$store->getPrefix().self::SET_KEY;
-        $bytes = $store->connection()->client()->executeRaw(['MEMORY', 'USAGE', $key]);
+        // Predis : executeRaw() ; phpredis (REDIS_CLIENT de la production) : rawCommand(), executeRaw() n'y existe pas.
+        $client = $store->connection()->client();
+        $bytes = method_exists($client, 'executeRaw')
+            ? $client->executeRaw(['MEMORY', 'USAGE', $key])
+            : $client->rawCommand('MEMORY', 'USAGE', $key);
 
         return is_numeric($bytes) ? (int) $bytes : null;
     }

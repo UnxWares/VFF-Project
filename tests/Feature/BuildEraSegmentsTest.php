@@ -490,6 +490,25 @@ class BuildEraSegmentsTest extends TestCase
         $this->assertEqualsWithDelta(15.2, array_sum($this->km($placed, 2030)), 0.3);
     }
 
+    public function test_high_speed_junction_touching_its_line_opens_with_it(): void
+    {
+        // 752323 Raccordement Sud de Montereau LGV, 431300 Raccordement de Massy (LGV), 226309 Arras-Nord... : raccordements
+        // d'une famille de code de LGV, classés LGV, qui touchent leur LGV. Toujours datés par elle (au plus tôt avec la plus
+        // récente des lignes reliées), contrairement à un raccordement de la famille sans extrémité sur la LGV (005390
+        // Vendenheim, test suivant). La garde de Vendenheim les avait sortis de toutes les ères passées (21 lignes).
+        $classic = $this->line('Ligne de Victor à Whiskey');
+        $this->event($classic, 'opening', '1900-01-01');
+        $highSpeed = $this->line('Ligne de Paris à Xray (LGV)', ['code' => '988000', 'is_lgv' => true]);
+        $this->event($highSpeed, 'opening', '1981-09-27');
+        $junction = $this->connector('Raccordement de Yankee (LGV)', $highSpeed, $classic, 2.10, '988323');
+        $junction->forceFill(['is_lgv' => true])->save();
+
+        $this->build();
+
+        $this->assertSame([], $this->km($junction, 1980));
+        $this->assertSame(['in_service'], array_values(array_unique(array_map(fn (string $k): string => explode('/', $k)[0], array_keys($this->km($junction, 1990))))));
+    }
+
     public function test_undated_junction_between_two_classic_lines_opens_with_the_later_one(): void
     {
         // 830366 Lyon-Guillotière - Lyon-Part-Dieu, 562300 Saint-Pierre-des-Corps vers Nantes... : jamais

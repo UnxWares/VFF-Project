@@ -40,7 +40,9 @@ final class SchedulerStatus
     {
         $at = Cache::get(self::BEAT_KEY);
 
-        return is_int($at) ? (int) floor((now()->getTimestamp() - $at) / 60) : null;
+        // Valkey (et Redis) rend un entier stocké sous forme de chaîne numérique : is_int() y échouait toujours, et
+        // /up/details annonçait un planificateur « degraded » malgré des battements réguliers (répétition générale).
+        return is_numeric($at) ? (int) floor((now()->getTimestamp() - (int) $at) / 60) : null;
     }
 
     /** Jours de retard du recalcul de l'ère courante (0 : fait aujourd'hui), ou null sans fichier d'état. */
