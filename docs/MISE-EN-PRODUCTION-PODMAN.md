@@ -202,7 +202,10 @@ sudo /srv/vff/code/deploy/podman/bin/deployer.sh --ref origin/main --acme produc
 4. démarre PostgreSQL et Valkey, applique `deploy/podman/postgres/droits.sql` ;
 5. sauvegarde contrôlée si la base contient déjà des données, puis migrations sous le rôle propriétaire ;
 6. recrée les conteneurs de l'application, contrôle `/up` par nginx et par Traefik ; en cas d'échec, revient tout seul
-   à l'image précédente.
+   à l'image précédente ;
+7. lance détaché `deploy/podman/bin/prechauffer.sh` (aussi après chaque démarrage du serveur, par `demarrer-pile.sh`) :
+   les pages les plus vues demandées une à une à nginx, puis les tuiles des petits zooms de l'ère actuelle si elles
+   manquent au cache ; résumé dans `journalctl -t vff-prechauffage`.
 
 PHP-FPM garde ses connexions à PostgreSQL d'une page à l'autre (`DB_PERSISTENT=true` dans le modèle du `.env`,
 `config/database.php`) : une connexion neuve et son catalogue à relire coûtaient 230 à 280 ms à une grande fiche de ligne.
