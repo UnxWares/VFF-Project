@@ -122,7 +122,8 @@ class RouteAccessInvariantsTest extends TestCase
         }
         sort($guestOnly);
 
-        $this->assertSame(['forgot-password', 'login', 'register', 'reset-password'], $guestOnly);
+        // two-factor-challenge : second temps de la connexion (code de double authentification), 24/12/2026.
+        $this->assertSame(['forgot-password', 'login', 'register', 'reset-password', 'two-factor-challenge'], $guestOnly);
     }
 
     public function test_a_guest_is_turned_away_from_every_protected_route(): void

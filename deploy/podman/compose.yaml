@@ -1,0 +1,324 @@
+# VFF, pile de production sous Podman (rootful), lancée par « podman compose » (fournisseur podman-compose, sans
+# socket d'API) : docs/MISE-EN-PRODUCTION-PODMAN.md. Ne se lance pas à la main sans --env-file :
+#   podman compose --env-file /etc/vff/pile.env -f /srv/vff/code/deploy/podman/compose.yaml up -d
+# (deploy/podman/bin/deployer.sh et l'unité vff-pile.service le font).
+#
+# Flux : Internet -> Traefik (réseau de l'hôte, 80/443 TCP, 443 UDP, IPv4 et IPv6 ; CrowdSec) -> 127.0.0.1:8081 ->
+# nginx (vff-web, vff-front) -> PHP-FPM / Reverb (vff-front) -> PostgreSQL / Valkey (vff-donnees, interne).
+# Sortie vers Internet : seulement php, file et planificateur, par vff-sortie, filtrée par nftables (table
+# inet vff_sortie : 443, 465, 587 vers des adresses publiques).
+#
+# Durcissement commun : espace de noms utilisateur propre à chaque conteneur (userns auto : root du conteneur =
+# utilisateur sans droit de l'hôte), système de fichiers en lecture seule, aucune capacité, no-new-privileges,
+# volumes en montage « idmap » (propriétaires stables sur le disque quel que soit l'espace de noms). Seul Traefik
+# partage le réseau de l'hôte : sans espace de noms utilisateur, sous l'utilisateur 65532, avec la seule capacité
+# NET_BIND_SERVICE.
+#
+# podman-compose 1.3 ne connaît pas l'option de montage « idmap » : elle passe par le champ bind.selinux, recopié
+# tel quel dans l'option -v de podman (vérifié par verifier.sh : propriétaire 82 vu dans le conteneur).
+
+name: vff
+
+x-podman:
+  in_pod: false
+
+x-durci: &durci
+  userns_mode: auto
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges"]
+  restart: unless-stopped
+
+networks:
+  front:
+    external: true
+    name: vff-front
+  donnees:
+    external: true
+    name: vff-donnees
+  sortie:
+    external: true
+    name: vff-sortie
+  web:
+    external: true
+    name: vff-web
+
+secrets:
+  vff_app_env:
+    external: true
+  vff_migrate_env:
+    external: true
+  vff_pg_superuser:
+    external: true
+  vff_valkey_file_conf:
+    external: true
+  vff_valkey_cache_conf:
+    external: true
+  vff_traefik_lapi:
+    external: true
+
+services:
+  postgres:
+    <<: *durci
+    image: docker.io/postgis/postgis:18-3.7-alpine@sha256:ff98c115b17f2291395442fc1f376e20591a3e64f3c10758624532c4f2e2d7a6
+    container_name: vff-postgres
+    user: "70:70"
+    # Sans no-new-privileges : avec lui, toute connexion par le socket (psql, pg_isready, le script d'initialisation)
+    # reste bloquée à l'étape « authentication » (reproduit le 24/12/2026 avec PostgreSQL 18.7 Alpine, cause non
+    # trouvée). Le risque couvert par no-new-privileges (un binaire setuid) est nul ici : utilisateur 70, aucune
+    # capacité (ensemble limite vide), système de fichiers en lecture seule, espace de noms utilisateur propre.
+    security_opt: []
+    shm_size: 512m
+    mem_limit: 4g
+    pids_limit: 256
+    stop_grace_period: 60s
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/vff_pg_superuser
+      POSTGRES_INITDB_ARGS: "--auth-local=peer --auth-host=scram-sha-256 --data-checksums"
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
+    secrets:
+      - { source: vff_pg_superuser, uid: "70", gid: "70", mode: "0400" }
+    tmpfs:
+      - /run/postgresql:rw,mode=1777,size=16m
+      - /tmp:rw,mode=1777,size=256m
+    volumes:
+      - { type: bind, source: /srv/vff/donnees/postgres, target: /var/lib/postgresql, bind: { selinux: idmap } }
+      - { type: bind, source: ./postgres/postgresql.conf, target: /etc/postgresql/postgresql.conf, read_only: true }
+      - { type: bind, source: ./postgres/pg_hba.conf, target: /etc/postgresql/pg_hba.conf, read_only: true }
+      # Dossier d'import (dump de production déposé par l'administrateur), en lecture seule.
+      - { type: bind, source: /srv/vff/import, target: /import, read_only: true, bind: { selinux: idmap } }
+    networks:
+      donnees: { ipv4_address: 10.89.21.10 }
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "/var/run/postgresql", "-U", "postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging:
+      driver: journald
+      options: { tag: vff-postgres }
+
+  valkey-file:
+    <<: *durci
+    image: docker.io/valkey/valkey:9.2.2-alpine3.25@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+    container_name: vff-valkey-file
+    user: "999:1000"
+    mem_limit: 768m
+    pids_limit: 64
+    command: ["valkey-server", "/run/secrets/vff_valkey_file_conf"]
+    secrets:
+      - { source: vff_valkey_file_conf, uid: "999", gid: "1000", mode: "0400" }
+    tmpfs:
+      - /tmp:rw,mode=1777,size=16m
+    volumes:
+      - { type: bind, source: /srv/vff/donnees/valkey-file, target: /data, bind: { selinux: idmap } }
+    networks:
+      donnees: { ipv4_address: 10.89.21.20 }
+    logging:
+      driver: journald
+      options: { tag: vff-valkey-file }
+
+  valkey-cache:
+    <<: *durci
+    image: docker.io/valkey/valkey:9.2.2-alpine3.25@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+    container_name: vff-valkey-cache
+    user: "999:1000"
+    mem_limit: 1800m
+    pids_limit: 64
+    command: ["valkey-server", "/run/secrets/vff_valkey_cache_conf"]
+    secrets:
+      - { source: vff_valkey_cache_conf, uid: "999", gid: "1000", mode: "0400" }
+    tmpfs:
+      - /tmp:rw,mode=1777,size=16m
+    volumes:
+      # Instantané du cache, relu au démarrage (valkey-cache.conf : save 900 1, dir /data).
+      - { type: bind, source: /srv/vff/donnees/valkey-cache, target: /data, bind: { selinux: idmap } }
+    networks:
+      donnees: { ipv4_address: 10.89.21.21 }
+    logging:
+      driver: journald
+      options: { tag: vff-valkey-cache }
+
+  php:
+    <<: *durci
+    image: localhost/vff-app:${VFF_VERSION:?VFF_VERSION manquant (/etc/vff/pile.env)}
+    container_name: vff-php
+    mem_limit: 2g
+    pids_limit: 128
+    stop_grace_period: 35s
+    secrets:
+      - { source: vff_app_env, uid: "82", gid: "82", mode: "0400" }
+    tmpfs:
+      - /tmp:rw,mode=1777,size=256m
+    volumes:
+      - { type: bind, source: /srv/vff/donnees/storage, target: /app/storage, bind: { selinux: idmap } }
+    networks:
+      front: { ipv4_address: 10.89.20.10 }
+      donnees: { ipv4_address: 10.89.21.30 }
+      sortie: { ipv4_address: 10.89.22.10 }
+    depends_on: [postgres, valkey-file, valkey-cache]
+    logging:
+      driver: journald
+      options: { tag: vff-php }
+
+  queue:
+    <<: *durci
+    image: localhost/vff-app:${VFF_VERSION:?VFF_VERSION manquant (/etc/vff/pile.env)}
+    container_name: vff-queue
+    mem_limit: 768m
+    pids_limit: 64
+    # Laisse le travail en cours se terminer (--timeout=60 < retry_after 90 s de config/queue.php).
+    stop_grace_period: 90s
+    command: ["php", "artisan", "queue:work", "redis", "--queue=default", "--sleep=3", "--tries=3", "--timeout=60",
+              "--max-time=3600", "--max-jobs=1000", "--no-interaction"]
+    secrets:
+      - { source: vff_app_env, uid: "82", gid: "82", mode: "0400" }
+    tmpfs:
+      - /tmp:rw,mode=1777,size=128m
+    volumes:
+      - { type: bind, source: /srv/vff/donnees/storage, target: /app/storage, bind: { selinux: idmap } }
+    networks:
+      donnees: { ipv4_address: 10.89.21.31 }
+      sortie: { ipv4_address: 10.89.22.11 }
+    depends_on: [postgres, valkey-file, valkey-cache]
+    logging:
+      driver: journald
+      options: { tag: vff-queue }
+
+  # Planificateur : schedule:work lance schedule:run chaque minute (docs/PLANIFICATION.md). Le recalcul de l'ère
+  # courante peut prendre beaucoup de mémoire (3 Go au plus, comme l'unité systemd du kit précédent).
+  schedule:
+    <<: *durci
+    image: localhost/vff-app:${VFF_VERSION:?VFF_VERSION manquant (/etc/vff/pile.env)}
+    container_name: vff-schedule
+    mem_limit: 3g
+    pids_limit: 128
+    stop_grace_period: 60s
+    command: ["php", "-d", "memory_limit=2G", "artisan", "schedule:work", "--no-interaction"]
+    secrets:
+      - { source: vff_app_env, uid: "82", gid: "82", mode: "0400" }
+    tmpfs:
+      - /tmp:rw,mode=1777,size=512m
+    volumes:
+      - { type: bind, source: /srv/vff/donnees/storage, target: /app/storage, bind: { selinux: idmap } }
+    networks:
+      donnees: { ipv4_address: 10.89.21.32 }
+      sortie: { ipv4_address: 10.89.22.12 }
+    depends_on: [postgres, valkey-file, valkey-cache]
+    logging:
+      driver: journald
+      options: { tag: vff-schedule }
+
+  reverb:
+    <<: *durci
+    image: localhost/vff-app:${VFF_VERSION:?VFF_VERSION manquant (/etc/vff/pile.env)}
+    container_name: vff-reverb
+    mem_limit: 512m
+    pids_limit: 64
+    ulimits:
+      nofile: { soft: 8192, hard: 8192 }
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8080", "--no-interaction"]
+    secrets:
+      - { source: vff_app_env, uid: "82", gid: "82", mode: "0400" }
+    tmpfs:
+      - /tmp:rw,mode=1777,size=64m
+    volumes:
+      - { type: bind, source: /srv/vff/donnees/storage, target: /app/storage, bind: { selinux: idmap } }
+    networks:
+      front: { ipv4_address: 10.89.20.11 }
+      donnees: { ipv4_address: 10.89.21.33 }
+    depends_on: [valkey-file, valkey-cache]
+    logging:
+      driver: journald
+      options: { tag: vff-reverb }
+
+  nginx:
+    <<: *durci
+    image: localhost/vff-web:${VFF_VERSION:?VFF_VERSION manquant (/etc/vff/pile.env)}
+    container_name: vff-nginx
+    # Groupe www-data (82) en plus : lecture des fichiers déposés, de l'archive PMTiles et du cache Commons, écrits
+    # par PHP avec le masque 027.
+    group_add: ["82"]
+    mem_limit: 256m
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,mode=1777,size=128m
+    volumes:
+      - { type: bind, source: /srv/vff/donnees/storage/app/public, target: /app/storage/app/public, read_only: true, bind: { selinux: idmap } }
+      - { type: bind, source: /srv/vff/donnees/storage/app/data/pmtiles, target: /app/storage/app/data/pmtiles, read_only: true, bind: { selinux: idmap } }
+      - { type: bind, source: /srv/vff/donnees/storage/app/cache/commons, target: /app/storage/app/cache/commons, read_only: true, bind: { selinux: idmap } }
+      - { type: bind, source: /srv/vff/donnees/cache-nginx, target: /var/cache/nginx, bind: { selinux: idmap } }
+      - { type: bind, source: /srv/vff/config/security.txt, target: /etc/nginx/vff/security.txt, read_only: true }
+    ports:
+      - "127.0.0.1:8081:8080"
+    networks:
+      web: { ipv4_address: 10.89.23.10 }
+      front: { ipv4_address: 10.89.20.20 }
+    depends_on: [php, reverb]
+    healthcheck:
+      # Une seule chaîne (CMD-SHELL) : podman-compose recolle les éléments d'une liste CMD avec des espaces, et
+      # « Host: vff-project.org » devenait une seconde adresse que wget allait chercher sur Internet (vu le
+      # 24/12/2026 grâce au compteur refus_sortie de nftables).
+      test: ["CMD-SHELL", "wget -q -T 5 -O /dev/null --header 'Host: vff-project.org' http://127.0.0.1:8080/up || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    logging:
+      driver: journald
+      options: { tag: vff-nginx }
+
+  traefik:
+    image: docker.io/library/traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
+    container_name: vff-traefik
+    network_mode: host
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges"]
+    restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 128
+    command: ["traefik", "--configfile=/etc/traefik/traefik.yml"]
+    secrets:
+      - { source: vff_traefik_lapi, uid: "65532", gid: "65532", mode: "0400" }
+    tmpfs:
+      - /tmp:rw,mode=1777,size=16m
+      - /plugins-storage:rw,mode=1777,size=16m
+    volumes:
+      - { type: bind, source: ./traefik/traefik.yml, target: /etc/traefik/traefik.yml, read_only: true }
+      # Configuration dynamique écrite par deployer.sh depuis le modèle traefik/dynamique/vff.yml (résolveur ACME).
+      - { type: bind, source: /srv/vff/config/traefik/dynamique, target: /etc/traefik/dynamique, read_only: true }
+      - { type: bind, source: ./traefik/plugins-local, target: /plugins-local, read_only: true }
+      - { type: bind, source: /srv/vff/donnees/traefik, target: /var/lib/traefik }
+      - { type: bind, source: /var/log/vff/traefik, target: /var/log/traefik }
+    depends_on: [nginx]
+    logging:
+      driver: journald
+      options: { tag: vff-traefik }
+
+  # Migrations : conteneur ponctuel (profil « outils »), seul à porter les identifiants du propriétaire de la base
+  # (secret vff_migrate_env, lu comme .env.production grâce à APP_ENV=production). deployer.sh le lance avant
+  # de démarrer la nouvelle version.
+  migrations:
+    <<: *durci
+    image: localhost/vff-app:${VFF_VERSION:?VFF_VERSION manquant (/etc/vff/pile.env)}
+    container_name: vff-migrations
+    profiles: ["outils"]
+    restart: "no"
+    environment:
+      APP_ENV: production
+    command: ["php", "artisan", "migrate", "--force", "--no-interaction", "--no-ansi"]
+    secrets:
+      - { source: vff_migrate_env, uid: "82", gid: "82", mode: "0400" }
+    tmpfs:
+      - /tmp:rw,mode=1777,size=64m
+    volumes:
+      - { type: bind, source: /srv/vff/donnees/storage, target: /app/storage, bind: { selinux: idmap } }
+    networks:
+      donnees: { ipv4_address: 10.89.21.40 }
+    logging:
+      driver: journald
+      options: { tag: vff-migrations }

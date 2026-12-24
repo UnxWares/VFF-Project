@@ -848,6 +848,7 @@ JSON`;
         'account_suspended',
         'daily_limit_reached',
         'forbidden',
+        'two_factor_required',
         'not_found',
         'own_contribution',
         'already_closed',

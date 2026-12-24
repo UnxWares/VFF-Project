@@ -19,7 +19,8 @@ use Symfony\Component\HttpFoundation\Response;
  * 16 Kio, répertoires, tuiles). D'où trois garde-fous (config maps.basemap) :
  *   - 416 pour une requête GET sans plage, à plusieurs plages, mal formée ou plus grande que `max_range_bytes`
  *     (aucun téléchargement de l'archive entière) ; 412 pour un If-Range qui ne correspond plus à l'archive
- *     (la réponse normale serait le fichier entier) ;
+ *     (la réponse normale serait le fichier entier). Un If-Range qui correspond passe : le navigateur en envoie
+ *     un dès qu'il a des plages de l'archive en cache, et les refuser tous laissait la carte vide (24/12/2026) ;
  *   - par adresse IP, `requests_per_minute` requêtes par minute et `bytes_per_hour` octets par heure, puis 429
  *     avec Retry-After.
  * Une requête HEAD reste permise sans plage (aucun octet de l'archive n'est envoyé).
@@ -38,7 +39,8 @@ final class BasemapArchiveController
 
         $path = (string) $basemap->path();
         $size = (int) filesize($path);
-        $etag = hash('xxh128', $archive.'|'.$size.'|'.filemtime($path));
+        $mtime = (int) filemtime($path);
+        $etag = hash('xxh128', $archive.'|'.$size.'|'.$mtime);
         $maxRange = max(1, (int) config('maps.basemap.max_range_bytes'));
         $accel = trim((string) config('maps.basemap.accel_redirect'));
 
@@ -51,9 +53,8 @@ final class BasemapArchiveController
                 ), ['Content-Range' => 'bytes */'.$size]);
             }
 
-            // Avec X-Accel-Redirect, nginx compare If-Range à sa propre empreinte : tout If-Range est refusé.
             $ifRange = $request->headers->get('If-Range');
-            if ($ifRange !== null && ($accel !== '' || trim($ifRange) !== '"'.$etag.'"')) {
+            if ($ifRange !== null && ! self::ifRangeMatches(trim($ifRange), $accel !== '', $etag, $mtime, $size)) {
                 return $this->refusal(412, 'The archive has changed since the If-Range validator: read its header again.');
             }
 
@@ -82,6 +83,18 @@ final class BasemapArchiveController
         $response->setMaxAge($basemap->maxAge);
 
         return $response;
+    }
+
+    /**
+     * Le validateur If-Range désigne-t-il l'archive actuelle ? Derrière nginx (X-Accel-Redirect), le navigateur a reçu
+     * l'empreinte de nginx (`"<date hex>-<taille hex>"`) et la compare lui-même ; sinon celle de ce contrôleur. Une
+     * date (Last-Modified) vaut aussi, au format HTTP exact.
+     */
+    public static function ifRangeMatches(string $validator, bool $accel, string $etag, int $mtime, int $size): bool
+    {
+        $valid = [$accel ? sprintf('"%x-%x"', $mtime, $size) : '"'.$etag.'"', gmdate('D, d M Y H:i:s', $mtime).' GMT'];
+
+        return in_array($validator, $valid, true);
     }
 
     /**

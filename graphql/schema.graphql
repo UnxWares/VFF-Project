@@ -8125,6 +8125,8 @@ dans `extensions.code` (messages en anglais) :
 - `daily_limit_reached` : le compte a déjà envoyé 30 propositions aujourd'hui (site et API ensemble ;
   validateurs et administrateurs exemptés ; `extensions.limit` : 30), rien n'est enregistré ;
 - `forbidden` : relecture demandée par un compte qui n'est ni validateur ni administrateur ;
+- `two_factor_required` : relecture demandée par un validateur ou un administrateur dont la double
+  authentification n'est pas active (obligatoire pour relire : à activer dans le profil, sur le site) ;
 - `not_found` : contribution inconnue, ou retirée par un administrateur ;
 - `own_contribution` : relecture de sa propre contribution ;
 - `already_closed` : contribution déjà refusée ou publiée ;

@@ -41,9 +41,17 @@ class User extends Authenticatable implements HasLocalePreference
         'reputation_reviews' => 0,
     ];
 
+    /**
+     * Jamais sérialisés (réponse de /api/user, journaux, exports) : le secret TOTP chiffré se
+     * déchiffrerait à la sérialisation, les empreintes des codes de secours et le dernier pas accepté
+     * n'ont rien à faire hors du serveur.
+     */
     protected $hidden = [
         'password',
         'remember_token',
+        'two_factor_secret',
+        'two_factor_recovery_codes',
+        'two_factor_last_step',
     ];
 
     protected $casts = [
@@ -60,6 +68,12 @@ class User extends Authenticatable implements HasLocalePreference
         'suspended_at' => 'datetime',
         'suspended_until' => 'datetime',
         'api_partner_at' => 'datetime',
+        // Double authentification (App\Services\Auth\TwoFactor) : secret chiffré par la clé de
+        // l'application, empreintes des codes de secours, dernier pas de temps accepté.
+        'two_factor_secret' => 'encrypted',
+        'two_factor_confirmed_at' => 'datetime',
+        'two_factor_recovery_codes' => 'array',
+        'two_factor_last_step' => 'integer',
     ];
 
     /** Langue des courriels et notifications : celle choisie dans le profil. */
@@ -94,9 +108,67 @@ class User extends Authenticatable implements HasLocalePreference
         return $this->api_partner_at !== null;
     }
 
+    /**
+     * Administrateur EN MESURE D'AGIR : rôle d'administrateur, et double authentification active si le
+     * réglage l'impose à ce rôle (meetsTwoFactorRequirement). Toute autorisation d'administration passe
+     * par ici ; le rôle seul se lit par hasAdminRole().
+     */
     public function isAdmin(): bool
     {
+        return $this->hasAdminRole() && $this->meetsTwoFactorRequirement();
+    }
+
+    /** Rôle d'administrateur, double authentification active ou non (dernier administrateur, console). */
+    public function hasAdminRole(): bool
+    {
         return $this->role === UserRole::Admin;
+    }
+
+    /**
+     * Le rôle du compte exige la double authentification pour agir (UserRole::requiresTwoFactor, réglage
+     * auth.two_factor.required_roles : aucun rôle par défaut).
+     */
+    public function requiresTwoFactor(): bool
+    {
+        return $this->role->requiresTwoFactor();
+    }
+
+    /** Double authentification active, ou pas exigée pour le rôle du compte. */
+    public function meetsTwoFactorRequirement(): bool
+    {
+        return ! $this->requiresTwoFactor() || $this->hasTwoFactorEnabled();
+    }
+
+    /** Double authentification active : secret enregistré et activation confirmée par un premier code. */
+    public function hasTwoFactorEnabled(): bool
+    {
+        return $this->two_factor_confirmed_at !== null && $this->two_factor_secret !== null;
+    }
+
+    /**
+     * Empreinte de l'état de la double authentification, gardée dans la session à la connexion
+     * (EnsureTwoFactorSessionIsCurrent) : elle change à chaque activation ou désactivation, ce qui
+     * ferme les autres sessions ouvertes avant le changement. Null si elle n'est pas active.
+     */
+    public function twoFactorFingerprint(): ?string
+    {
+        if (! $this->hasTwoFactorEnabled()) {
+            return null;
+        }
+
+        // À la seconde près (précision de la colonne), avec le secret : une nouvelle activation, même
+        // dans la même seconde, change toujours l'empreinte.
+        return hash('sha256', $this->id.'|'.$this->two_factor_confirmed_at?->format('U').'|'.$this->two_factor_secret);
+    }
+
+    /**
+     * Appareils dispensés du code pendant 30 jours au plus (TrustedDevices).
+     *
+     * @return HasMany<TwoFactorTrustedDevice, $this>
+     */
+    public function trustedDevices(): HasMany
+    {
+        return $this->hasMany(TwoFactorTrustedDevice::class);
     }
 
     /**
@@ -107,7 +179,7 @@ class User extends Authenticatable implements HasLocalePreference
      */
     public function isLastAdmin(): bool
     {
-        return $this->isAdmin() && ! self::query()
+        return $this->hasAdminRole() && ! self::query()
             ->where('role', UserRole::Admin->value)
             ->whereKeyNot($this->getKey())
             ->notSuspended()
@@ -198,8 +270,19 @@ class User extends Authenticatable implements HasLocalePreference
         return $this->hasMany(WebhookSubscription::class);
     }
 
-    /** Validateur ou administrateur : relit les contributions et examine les signalements. */
+    /**
+     * Validateur ou administrateur EN MESURE DE RELIRE : rôle de relecteur, et double authentification
+     * active si le réglage l'impose à ce rôle (meetsTwoFactorRequirement). Toute autorisation de relecture
+     * passe par ici (pages /validate, mutation GraphQL, canal temps réel de la file) ; le rôle seul se lit
+     * par hasReviewerRole().
+     */
     public function isReviewer(): bool
+    {
+        return $this->hasReviewerRole() && $this->meetsTwoFactorRequirement();
+    }
+
+    /** Rôle de validateur ou d'administrateur, double authentification active ou non. */
+    public function hasReviewerRole(): bool
     {
         return $this->role->isReviewer();
     }

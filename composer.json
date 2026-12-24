@@ -7,6 +7,7 @@
     "require": {
         "php": "^8.5",
         "ext-pdo": "*",
+        "bacon/bacon-qr-code": "^3.1",
         "clickbar/laravel-magellan": "^2.3",
         "dedoc/scramble": "^0.13.55",
         "guzzlehttp/guzzle": "^8.5.4",
@@ -17,6 +18,7 @@
         "laravel/sanctum": "^4.5",
         "laravel/tinker": "^3.2",
         "nuwave/lighthouse": "^6.74.1",
+        "pragmarx/google2fa": "^9.1",
         "predis/predis": "^3.7.1",
         "sentry/sentry-laravel": "^4.31"
     },
@@ -120,7 +122,8 @@
             "advisories": {
                 "ignore-id": {
                     "PKSA-8qx3-n5y5-vvnd": "CVE-2025-27515 is fixed in 12.1.1; its Packagist range <11.44.1|>=12|<12.1.1 matches every version, Laravel 13 is not affected",
-                    "PKSA-4hy6-m98j-dz9f": "CVE-2026-114508 is fixed in 13.27.0; its Packagist range >=12.45.0|<13.27.0 matches every version, 13.27.0 and later are not affected"
+                    "PKSA-4hy6-m98j-dz9f": "CVE-2026-114508 is fixed in 13.27.0; its Packagist range >=12.45.0|<13.27.0 matches every version, 13.27.0 and later are not affected",
+                    "PKSA-s9y9-sdrj-61sj": "GHSA-3xg7-cw94-2qmp (quadratic JSON5 parsing, no fixed release yet): colinodell/json5 is only required by infection/infection, a require-dev mutation testing tool that parses the repository's own infection.json5; production runs composer install --no-dev, so no untrusted JSON5 is ever parsed"
                 }
             }
         }

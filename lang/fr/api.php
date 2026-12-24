@@ -264,6 +264,7 @@ return [
             'account_suspended' => 'compte suspendu ; extensions.suspended_until donne la date de fin, s’il y en a une.',
             'daily_limit_reached' => 'le compte a déjà envoyé 30 propositions aujourd’hui, site et API ensemble (extensions.limit). Les validateurs et les administrateurs n’ont pas cette limite.',
             'forbidden' => 'relecture demandée par un compte qui n’est ni validateur ni administrateur.',
+            'two_factor_required' => 'relecture demandée par un validateur ou un administrateur dont la double authentification n’est pas active : elle est obligatoire pour relire, à activer dans le profil.',
             'not_found' => 'contribution inconnue, ou retirée par un administrateur.',
             'own_contribution' => 'relecture de sa propre contribution.',
             'already_closed' => 'contribution déjà refusée ou publiée.',

@@ -152,6 +152,24 @@ class BasemapArchiveTest extends TestCase
         $this->withHeaders(['Range' => 'bytes=0-6', 'If-Range' => '"x"'])->get('/basemap/'.self::NAME)->assertStatus(412);
     }
 
+    public function test_behind_nginx_an_if_range_matching_the_nginx_validator_passes(): void
+    {
+        // Le navigateur garde des plages de l'archive en cache et redemande avec If-Range = l'ETag de nginx
+        // ("<date hex>-<taille hex>") ou sa date : les refuser tous laissait la carte vide (24/12/2026).
+        config(['maps.basemap.accel_redirect' => '/_basemap/', 'maps.basemap.max_range_bytes' => 40]);
+        $file = $this->directory.'/'.self::NAME;
+        $nginx = sprintf('"%x-%x"', filemtime($file), filesize($file));
+        $date = gmdate('D, d M Y H:i:s', (int) filemtime($file)).' GMT';
+
+        foreach ([$nginx, $date] as $validator) {
+            $this->withHeaders(['Range' => 'bytes=0-6', 'If-Range' => $validator])->get('/basemap/'.self::NAME)
+                ->assertOk()
+                ->assertHeader('X-Accel-Redirect', '/_basemap/'.self::NAME);
+        }
+        $this->withHeaders(['Range' => 'bytes=0-6', 'If-Range' => sprintf('"%x-%x"', filemtime($file) - 60, filesize($file))])
+            ->get('/basemap/'.self::NAME)->assertStatus(412);
+    }
+
     public function test_requests_per_minute_are_limited_per_address(): void
     {
         config(['maps.basemap.requests_per_minute' => 3]);

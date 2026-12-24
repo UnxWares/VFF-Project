@@ -1,0 +1,14 @@
+# VFF : journal d'accès de Traefik (adresses complètes, pour CrowdSec), gardé 14 jours.
+/var/log/vff/traefik/access.log {
+    daily
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    dateext
+    create 0640 vff-traefik vff-traefik
+    postrotate
+        /usr/bin/podman kill --signal USR1 vff-traefik >/dev/null 2>&1 || true
+    endscript
+}

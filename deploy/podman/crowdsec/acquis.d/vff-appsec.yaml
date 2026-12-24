@@ -1,0 +1,14 @@
+# VFF : pare-feu applicatif (moteur Coraza de CrowdSec), interrogé par le plugin CrowdSec de Traefik pour chaque
+# requête, sur la boucle locale seulement.
+#   crowdsecurity/appsec-default : patchs virtuels de CrowdSec (failles connues) et règles génériques, BLOQUANTS ;
+#   crowdsecurity/crs            : OWASP Core Rule Set HORS BANDE (n'interrompt pas la requête ; le scénario
+#                                  crowdsecurity/crowdsec-appsec-outofband bannit une adresse qui récidive). Choix
+#                                  fait pour l'API REST et GraphQL, où le CRS en blocage donnerait des faux positifs.
+source: appsec
+name: vff-appsec
+listen_addr: 127.0.0.1:7422
+appsec_configs:
+  - crowdsecurity/appsec-default
+  - crowdsecurity/crs
+labels:
+  type: appsec

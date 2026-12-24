@@ -61,4 +61,22 @@ enum AuditAction: string
     case WebhookCreated = 'webhook_created';
     /** Abonnement webhook supprimé par son titulaire (acteur). Contexte : `subscription_id`. */
     case WebhookDeleted = 'webhook_deleted';
+    /** Double authentification activée par le titulaire du compte (acteur). */
+    case TwoFactorEnabled = 'two_factor_enabled';
+    /** Double authentification désactivée par le titulaire du compte (acteur). */
+    case TwoFactorDisabled = 'two_factor_disabled';
+    /** Code de secours utilisé (acteur). Contexte : `remaining` (codes restants), `stage` (connexion, désactivation). */
+    case TwoFactorRecoveryCodeUsed = 'two_factor_recovery_code_used';
+    /** Codes de secours renouvelés par le titulaire du compte (acteur). */
+    case TwoFactorRecoveryCodesRegenerated = 'two_factor_recovery_codes_regenerated';
+    /**
+     * Saisie de codes bloquée après trop de codes refusés (TwoFactorAttempts). Contexte : `stage`,
+     * `minutes` ; jamais d'adresse IP (elle reste dans le journal technique, 12 mois au plus).
+     */
+    case TwoFactorLocked = 'two_factor_locked';
+    /**
+     * Double authentification retirée en console par l'équipe (vff:two-factor-reset). Contexte :
+     * `account_id` (retiré à la suppression du compte, AccountDeletion).
+     */
+    case TwoFactorReset = 'two_factor_reset';
 }

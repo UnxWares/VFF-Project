@@ -1,0 +1,22 @@
+# Exclusions du contexte de construction des images (deploy/podman/Containerfile) : rien de secret, rien de lourd.
+.git
+.github
+.claude
+.env
+.env.*
+auth.json
+node_modules
+vendor
+storage
+ml
+tests
+docs
+database-dumps
+brouillons-agents-2311
+public/build
+public/hot
+public/sw.js
+public/storage
+deploy/backup
+*.dump
+*.pmtiles

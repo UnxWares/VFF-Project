@@ -1,0 +1,14 @@
+# VFF : sauvegarde quotidienne de la base (pg_dump par podman exec), contrôlée, une seule copie locale, puis envoi
+# chiffré par restic si /etc/vff/sauvegarde.env le permet. deploy/podman/bin/sauvegarder.sh.
+[Unit]
+Description=VFF - sauvegarde de la base et des fichiers déposés
+After=vff-pile.service
+Requires=vff-pile.service
+
+[Service]
+Type=oneshot
+ExecStart=/srv/vff/code/deploy/podman/bin/sauvegarder.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=4h

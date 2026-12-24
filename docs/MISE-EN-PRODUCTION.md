@@ -1,5 +1,11 @@
 # Mise en production : le parcours complet
 
+> **Depuis le 24/12/2026, la production tourne en conteneurs Podman : suivre `docs/MISE-EN-PRODUCTION-PODMAN.md`**
+> (Traefik, CrowdSec AppSec, nginx, PHP-FPM, PostgreSQL et Valkey en conteneurs durcis, `deploy/podman/`). Ce
+> document décrit l'installation précédente, directement sur Debian (paquets, unités systemd, `deploy/bin/`) ; ses
+> réglages (nginx, Valkey, PostgreSQL, sauvegarde, planificateur) ont été repris par la pile Podman et ses raisons
+> restent valables.
+
 Ce document est **le** parcours de mise en ligne de VFF sur le serveur d'UnxWares : tout ce qui reste à faire, dans
 l'ordre, avec pour chaque étape la commande exacte, le contrôle qui prouve qu'elle a marché et le retour arrière.
 Les documents thématiques gardent le détail et les raisons des choix :
@@ -172,7 +178,9 @@ Le script copie `vff` dans une base temporaire `vff_prod_dump_tmp`, la nettoie, 
 (`--format=custom --compress=zstd:6`) et contrôle : nombre de lignes des tables clés identique à la source, tables
 vidées vides dans la copie ET dans le dump. Il ne supprime jamais la base temporaire : il affiche à la fin la
 commande `dropdb` à lancer à la main. Il refuse d'écraser un fichier ou de réutiliser une base temporaire existante.
-Vidées : `users`, `personal_access_tokens`, `password_reset_tokens`, `sessions`, `webhook_subscriptions` (le secret est
+Vidées : `users` (avec les colonnes de la double authentification : secret TOTP chiffré par l'`APP_KEY` du poste,
+empreintes des codes de secours), `two_factor_trusted_devices` (appareils de confiance des comptes du poste),
+`personal_access_tokens`, `password_reset_tokens`, `sessions`, `webhook_subscriptions` (le secret est
 chiffré par l'`APP_KEY` du poste, illisible avec la clé de production), `webhook_deliveries`, `notifications`,
 `contributions`, `contribution_approvals`, `error_reports` (courriel de contact), `audit_events`, `failed_jobs`, et la
 file et le cache s'ils sont en base. Gardées : tout le contenu encyclopédique, les audits de qualité, les crédits
@@ -289,6 +297,7 @@ Valeurs de `.env` contrôlées par le script (les autres gardent leur défaut de
 | `VFF_BASEMAP_ONLINE`, `VFF_BASEMAP_ACCEL_REDIRECT` | `true` (fond libre en ligne, décision du 23/11/2026), `/_basemap/` : étape 15 |
 | Commons | étape 16 |
 | `HEALTH_TOKEN`, `SENTRY_LARAVEL_DSN`, `APP_VERSION` | étape 17 |
+| `TWO_FACTOR_REQUIRED_ROLES` | vide : double authentification facultative pour tous (décision du 24/12/2026) ; `validator,admin` pour l'imposer aux relecteurs et aux administrateurs (pages `/validate`, relecture GraphQL, jetons d'API) |
 
 - Contrôle : `--verifier --etape application` sans `MANQUE`.
 - Retour arrière : `git -C /srv/vff checkout <commit précédent>` puis relancer l'étape ; `.env` est copié à la main
@@ -584,4 +593,9 @@ nouvelle ; avec migration, restauration de la sauvegarde, étape 8).
 
 - La machine de production et celle de Kener (adresses).
 - Décidé le 23/11 : la messagerie est celle d'UnxWares chez Hetzner (`contact@`, `privacy@`, étape 19) ; la destination des sauvegardes est Infomaniak Swiss Backup, compartiment à part, clés d'écriture seule (étape 7) ; `VFF_BASEMAP_ONLINE` passe à vrai à la mise en production, avec l'archive auto-hébergée (étape 15) et OpenFreeMap seulement en secours.
+- Décidé le 24/12 : la double authentification (application d'authentification, codes de secours) reste facultative
+  pour tous, rôles privilégiés compris ; le profil la propose aux validateurs et aux administrateurs. Pour l'imposer
+  plus tard : `TWO_FACTOR_REQUIRED_ROLES=validator,admin`, puis `php artisan config:cache`. Un membre qui a perdu son
+  téléphone et ses codes de secours : `php artisan vff:two-factor-reset <adresse>`, après avoir vérifié son identité
+  hors du site.
 - Reste à fournir : le relais d'envoi et les deux boîtes de la messagerie, les clés du compartiment, les comptes, jetons et webhooks du poste à ne pas mettre en production (étape 4).

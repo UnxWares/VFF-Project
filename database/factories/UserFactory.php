@@ -4,9 +4,11 @@ namespace Database\Factories;
 
 use App\Enums\UserRole;
 use App\Models\User;
+use App\Services\Auth\TwoFactor\Totp;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use PragmaRX\Google2FA\Google2FA;
 
 /**
  * @extends Factory<User>
@@ -56,6 +58,31 @@ class UserFactory extends Factory
     {
         return $this->state(fn () => [
             'role' => UserRole::Admin->value,
+        ]);
+    }
+
+    /**
+     * Double authentification active : secret aléatoire (lu par les tests pour calculer un code,
+     * App\Services\Auth\TwoFactor\Totp::code), aucun code de secours, aucun code encore utilisé.
+     */
+    public function withTwoFactor(): static
+    {
+        return $this->state(fn () => [
+            'two_factor_secret' => (new Google2FA)->generateSecretKey(Totp::SECRET_LENGTH),
+            'two_factor_confirmed_at' => now()->subDay(),
+            'two_factor_recovery_codes' => [],
+            'two_factor_last_step' => null,
+        ]);
+    }
+
+    /** Double authentification jamais activée (état par défaut d'un compte). */
+    public function withoutTwoFactor(): static
+    {
+        return $this->state(fn () => [
+            'two_factor_secret' => null,
+            'two_factor_confirmed_at' => null,
+            'two_factor_recovery_codes' => null,
+            'two_factor_last_step' => null,
         ]);
     }
 }

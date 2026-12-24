@@ -75,12 +75,22 @@ final readonly class ApiTokens
     /** Le compte peut-il créer un jeton maintenant ? */
     public function canCreate(User $user): bool
     {
-        return ! $user->isSuspended() && $user->tokens()->count() < self::maxPerAccount();
+        return ! $user->isSuspended() && ! self::needsTwoFactor($user) && $user->tokens()->count() < self::maxPerAccount();
     }
 
     /**
-     * Crée un jeton : lecture, et contribution si `$contribute`. Les refus (compte suspendu,
-     * nombre maximal atteint) sont vérifiés par l'appelant (StoreApiTokenRequest, middleware not.suspended) ; ce service les
+     * Compte dont le rôle doit avoir la double authentification (réglage auth.two_factor.required_roles,
+     * aucun rôle par défaut) et qui ne l'a pas activée : il ne crée pas de jeton (un jeton de ce compte
+     * pourrait relire par l'API, ce que le réglage réserve aux comptes protégés).
+     */
+    public static function needsTwoFactor(User $user): bool
+    {
+        return $user->requiresTwoFactor() && ! $user->hasTwoFactorEnabled();
+    }
+
+    /**
+     * Crée un jeton : lecture, et contribution si `$contribute`. Les refus (compte suspendu, compte
+     * privilégié sans double authentification, nombre maximal atteint) sont vérifiés par l'appelant (StoreApiTokenRequest, middleware not.suspended) ; ce service les
      * vérifie de nouveau, sous verrou du compte, pour qu'un double envoi ne dépasse pas le nombre maximal.
      *
      * @throws ApiTokenRefused
@@ -93,6 +103,11 @@ final readonly class ApiTokens
 
             if ($locked->isSuspended()) {
                 throw ApiTokenRefused::suspended();
+            }
+            // Rôle qui doit avoir la double authentification (réglage) : jeton seulement si elle est active,
+            // relue sur la ligne verrouillée (une désactivation pendant la requête compte).
+            if (self::needsTwoFactor($locked)) {
+                throw ApiTokenRefused::twoFactorRequired();
             }
             if ($user->tokens()->count() >= self::maxPerAccount()) {
                 throw ApiTokenRefused::tooMany(self::maxPerAccount());
@@ -148,7 +163,7 @@ final readonly class ApiTokens
      * Ce que montre la section « Jetons d'accès à l'API » du profil : jetons (sans secret), quota du
      * compte, nombre maximal, et le jeton tout juste créé (secret en clair, une seule fois).
      *
-     * @return array{tokens: list<array{id: int, name: string, contribute: bool, created_at: ?string, last_used_at: ?string, expires_at: ?string, expired: bool, expires_soon: bool}>, profile: string, per_minute: int, anonymous_per_minute: int, max_tokens: int, lifetime_days: int, can_create: bool, suspended: bool, new_token: ?array{id: int, plain: string}}
+     * @return array{tokens: list<array{id: int, name: string, contribute: bool, created_at: ?string, last_used_at: ?string, expires_at: ?string, expired: bool, expires_soon: bool}>, profile: string, per_minute: int, anonymous_per_minute: int, max_tokens: int, lifetime_days: int, can_create: bool, suspended: bool, two_factor_required: bool, new_token: ?array{id: int, plain: string}}
      */
     public function forProfile(User $user, mixed $justCreated = null): array
     {
@@ -177,8 +192,10 @@ final readonly class ApiTokens
             'anonymous_per_minute' => ApiAccessProfile::Anonymous->perMinute(),
             'max_tokens' => self::maxPerAccount(),
             'lifetime_days' => self::lifetimeDays(),
-            'can_create' => ! $user->isSuspended() && count($tokens) < self::maxPerAccount(),
+            'can_create' => ! $user->isSuspended() && ! self::needsTwoFactor($user) && count($tokens) < self::maxPerAccount(),
             'suspended' => $user->isSuspended(),
+            // Rôle qui doit avoir la double authentification, sans elle : création refusée, lien vers l'activation.
+            'two_factor_required' => self::needsTwoFactor($user),
             'new_token' => $new,
         ];
     }
