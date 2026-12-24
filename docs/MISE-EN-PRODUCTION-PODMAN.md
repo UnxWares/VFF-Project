@@ -215,6 +215,8 @@ sudo /srv/vff/code/deploy/podman/bin/deployer.sh --ref origin/main --acme produc
 
 ### 4. Données (le coordinateur)
 
+Script : `sudo deploy/podman/bin/charger-donnees.sh --dump <dump> --fond <archive.pmtiles>` (empreinte, site arrêté, base actuelle RENOMMÉE en `vff_avant_chargement_<date>`, base neuve par `droits.sql`, restauration sous `vff_owner` sans les objets du superutilisateur : extensions et leurs commentaires, données de `spatial_ref_sys` et du schéma `topology`, comptes de lignes, fond de carte et `/etc/vff/vff.env`), puis `deployer.sh`. Le détail à la main :
+
 Le dump de production (`deploy/bin/preparer-dump-production.sh`) et l'archive du fond de carte sont copiés sur le
 serveur, jamais construits dessus.
 
