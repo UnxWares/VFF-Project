@@ -1,5 +1,11 @@
 # Mise en production : le parcours complet
 
+> **Depuis le 24/12/2026, la production tourne en conteneurs Podman : suivre `docs/MISE-EN-PRODUCTION-PODMAN.md`**
+> (Traefik, CrowdSec AppSec, nginx, PHP-FPM, PostgreSQL et Valkey en conteneurs durcis, `deploy/podman/`). Ce
+> document décrit l'installation précédente, directement sur Debian (paquets, unités systemd, `deploy/bin/`) ; ses
+> réglages (nginx, Valkey, PostgreSQL, sauvegarde, planificateur) ont été repris par la pile Podman et ses raisons
+> restent valables.
+
 Ce document est **le** parcours de mise en ligne de VFF sur le serveur d'UnxWares : tout ce qui reste à faire, dans
 l'ordre, avec pour chaque étape la commande exacte, le contrôle qui prouve qu'elle a marché et le retour arrière.
 Les documents thématiques gardent le détail et les raisons des choix :
