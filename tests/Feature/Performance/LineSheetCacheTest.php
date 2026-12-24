@@ -6,9 +6,11 @@ use App\Services\LinePhases;
 use App\Services\LineStations;
 use App\Services\LineStats;
 use App\Support\LineDataSignature;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Support\BuildsRailNetwork;
 use Tests\TestCase;
 
@@ -146,5 +148,46 @@ class LineSheetCacheTest extends TestCase
         DB::update("UPDATE line_segments SET status = 'abandoned' WHERE line_id = ?", [$this->line->id]);
         [$third] = $this->measure(fn () => $stats->forEra($this->line->fresh(), $ids, $this->currentEra->id, 1));
         $this->assertSame(0.0, $third['active_length_km'], 'statut changé en SQL brut : relu');
+    }
+
+    /**
+     * Requêtes SQL d'une visite de page.
+     *
+     * @return list<string>
+     */
+    private function pageQueries(string $url): array
+    {
+        $queries = [];
+        DB::listen(function (QueryExecuted $query) use (&$queries): void {
+            $queries[] = $query->sql;
+        });
+        $this->get($url)->assertOk();
+        DB::flushQueryLog();
+
+        return $queries;
+    }
+
+    public function test_the_page_reads_the_segment_signature_once(): void
+    {
+        $url = '/lines/'.$this->line->slug;
+        $segmentSignatures = fn (array $queries): int => count(array_filter($queries,
+            fn (string $sql): bool => str_contains($sql, 'ctid::text') && str_contains($sql, 'FROM line_segments WHERE line_id = ?')));
+
+        // Longueurs, extrémités, phases, longueurs par ère et départements lisaient chacun la signature des tronçons
+        // (trois à quatre lectures de 20 ms sur Paris - Marseille) : une seule par page, première visite comme suivante.
+        $this->assertSame(1, $segmentSignatures($this->pageQueries($url)));
+        $this->assertSame(1, $segmentSignatures($this->pageQueries($url)));
+        $this->assertSame(0, $this->hits($this->pageQueries($url), 'COUNT(*) AS n, MAX(updated_at) AS t'), 'départements : même signature');
+    }
+
+    public function test_a_raw_write_between_two_visits_is_seen_by_the_second_one(): void
+    {
+        $url = '/lines/'.$this->line->slug;
+        $this->get($url)->assertOk()->assertInertia(fn (Assert $page) => $page->where('line.current_state', 'open'));
+
+        // Mémoire des signatures effacée à la fin de la première réponse : la seconde relit la base.
+        DB::update("UPDATE line_segments SET status = 'abandoned' WHERE line_id = ? AND era_id = ?", [$this->line->id, $this->currentEra->id]);
+
+        $this->get($url)->assertOk()->assertInertia(fn (Assert $page) => $page->where('line.current_state', 'closed'));
     }
 }
