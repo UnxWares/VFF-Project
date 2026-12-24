@@ -17,6 +17,11 @@ set -euo pipefail
 # shellcheck source=SCRIPTDIR/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+# Empreinte et arguments de ce script tel qu'il est lancé : bash le lit au fil de l'eau depuis l'ancien fichier, même
+# après la mise à jour du code (étape 1), qui le relance si sa version a changé.
+EMPREINTE_SCRIPT="$(sha256sum <"${BASH_SOURCE[0]}")"
+ARGUMENTS=("$@")
+
 DEPOT=https://github.com/UnxWares/VFF-Project.git
 CODE=/srv/vff/code
 REF=origin/main
@@ -127,6 +132,12 @@ git -C "$CODE" checkout -q --detach "$REF"
 chmod -R a+rX,go-w "$CODE/deploy/podman"
 VERSION="$(git -C "$CODE" rev-parse --short=12 HEAD)"
 info "commit $VERSION : $(git -C "$CODE" log -1 --format=%s | cut -c1-100)"
+# Un deployer.sh modifié par cette version se relance une fois : sans cela, ses nouvelles étapes n'auraient servi
+# qu'au déploiement suivant (24/12/2026 : préchauffage et liste blanche de Commons sautés).
+if [[ -z "${VFF_DEPLOYER_RELANCE:-}" && "$(sha256sum <"$CODE/deploy/podman/bin/deployer.sh")" != "$EMPREINTE_SCRIPT" ]]; then
+    info "deployer.sh a changé dans $VERSION : relance de la nouvelle version"
+    exec env VFF_DEPLOYER_RELANCE=1 "$CODE/deploy/podman/bin/deployer.sh" "${ARGUMENTS[@]}"
+fi
 [[ "$(cd "$CODE/deploy/podman" && pwd)" == "$PODMAN_DIR" ]] || avert "ce script ne vient pas de $CODE : relancer $CODE/deploy/podman/bin/deployer.sh pour utiliser la configuration de $VERSION"
 
 # --- 2. images ---------------------------------------------------------------------------------------------------
@@ -235,6 +246,17 @@ if podman container exists vff-valkey-cache \
     pile up -d --force-recreate --no-deps valkey-cache
     info "vff-valkey-cache recréé avec son instantané sur disque"
 fi
+# Valkey lancé directement en PID 1 (depuis le 24/12/2026) : le tini de l'image ne lui transmettait pas le signal
+# d'arrêt (« Permission denied ») et l'arrêtait sans enregistrement. Conteneurs recréés une fois, après un SAVE.
+for v in file cache; do
+    c="vff-valkey-$v"
+    if podman container exists "$c" && [[ "$(podman inspect -f '{{index .Config.Entrypoint 0}}' "$c")" != valkey-server ]]; then
+        REDISCLI_AUTH="$(lire_secret "valkey_$v")" podman exec -e REDISCLI_AUTH "$c" valkey-cli SAVE >/dev/null 2>&1 \
+            || avert "$c : enregistrement avant recréation impossible"
+        pile up -d --force-recreate --no-deps "valkey-$v"
+        info "$c recréé (Valkey en PID 1, enregistré à l'arrêt)"
+    fi
+done
 if ! podman container exists vff-postgres; then
     pile up -d postgres valkey-file valkey-cache
 else
