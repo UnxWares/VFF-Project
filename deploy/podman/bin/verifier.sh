@@ -201,7 +201,7 @@ cscli alerts list -l 6 2>/dev/null | sed 's/^/   /'
 if [[ "$BANNIR" == 1 ]]; then
     cscli decisions add --ip "$IPV4_LOCALE" --duration 2m --reason "essai verifier.sh" >/dev/null
     sleep 12
-    if nft list set ip crowdsec crowdsec-blacklists-cscli 2>/dev/null | grep -q "$IPV4_LOCALE"; then ok "adresse bannie dans le pare-feu ($IPV4_LOCALE)"; else ko "adresse bannie absente du pare-feu"; fi
+    if grep -q "$IPV4_LOCALE" < <(nft list set ip crowdsec crowdsec-blacklists-cscli 2>/dev/null); then ok "adresse bannie dans le pare-feu ($IPV4_LOCALE)"; else ko "adresse bannie absente du pare-feu"; fi
     c="$(https_par "$IPV4_LOCALE" -o /dev/null -w '%{http_code}' -m 6 "https://$HOTE/up")"
     [[ "$c" == 000 || "$c" == 403 ]] && ok "adresse bannie bloquée (HTTP $c)" || ko "adresse bannie servie (HTTP $c)"
     cscli decisions delete --ip "$IPV4_LOCALE" >/dev/null

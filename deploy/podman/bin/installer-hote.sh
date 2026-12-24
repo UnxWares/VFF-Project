@@ -108,7 +108,7 @@ EOF
 
     # À chaud : nos chaînes (vidées puis remplies), les sauts seulement s'ils manquent, notre table.
     nft -f /etc/nftables.d/10-vff-chaines.nft
-    nft list chain inet filtre entree | grep -q 'jump vff_entree' || nft -f /etc/nftables.d/20-vff-sauts.nft
+    grep -q 'jump vff_entree' < <(nft list chain inet filtre entree) || nft -f /etc/nftables.d/20-vff-sauts.nft
     nft -f /etc/nftables.d/30-vff-sortie.nft
     nft list chain inet filtre entree | sed -n '/jump vff_entree/p' | sed 's/^/   /'
     nft list chain inet filtre vff_entree | sed 's/^/   /'
@@ -140,7 +140,10 @@ reglage_login_defs() {
 etape_complements() {
     etape "compléments (Lynis) : comptes, bannière, droits, debsums"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get install -y -qq --no-install-recommends libpam-tmpdir apt-show-versions >/dev/null
+    # Pas de libpam-tmpdir (suggestion de Lynis) : son TMPDIR=/tmp/user/0 dans les sessions sudo fait échouer crun
+    # sur les montages idmap (« intermediate-mountpoint : Permission denied »), donc tout déploiement.
+    apt-get install -y -qq --no-install-recommends apt-show-versions >/dev/null
+    if dpkg -s libpam-tmpdir >/dev/null 2>&1; then apt-get purge -y -qq libpam-tmpdir >/dev/null; fi
     garder_copie /etc/login.defs
     reglage_login_defs UMASK 027
     reglage_login_defs PASS_MAX_DAYS 365
@@ -277,7 +280,7 @@ etape_crowdsec() {
 
     # Clé du bouncer de Traefik (secret, jamais affichée).
     if [[ ! -s "$SECRETS/traefik_lapi" ]]; then
-        cscli bouncers list -o raw 2>/dev/null | grep -q '^vff-traefik,' && cscli bouncers delete vff-traefik >/dev/null
+        if grep -q '^vff-traefik,' < <(cscli bouncers list -o raw 2>/dev/null); then cscli bouncers delete vff-traefik >/dev/null; fi
         ( umask 077; cscli bouncers add vff-traefik -o raw >"$SECRETS/traefik_lapi" )
         info "clé du bouncer vff-traefik créée : $SECRETS/traefik_lapi"
     fi
@@ -288,7 +291,7 @@ etape_crowdsec() {
 etape_logrotate() {
     etape "logrotate (journal d'accès de Traefik, 14 jours)"
     poser "$PODMAN_DIR/hote/logrotate/vff-traefik" /etc/logrotate.d/vff-traefik || true
-    if logrotate --debug /etc/logrotate.d/vff-traefik 2>&1 | grep -q '^error'; then
+    if grep -q '^error' < <(logrotate --debug /etc/logrotate.d/vff-traefik 2>&1); then
         die "logrotate refuse /etc/logrotate.d/vff-traefik"
     fi
     info "logrotate : configuration valide"
