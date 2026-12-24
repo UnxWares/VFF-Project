@@ -19,6 +19,7 @@
     const form = useForm({ code: '', recovery_code: '', trust_device: false });
     let recovery = $state(false);
 
+    /** @type {'code' | 'recovery_code'} */
     let field = $derived(recovery ? 'recovery_code' : 'code');
 
     async function toggle() {
