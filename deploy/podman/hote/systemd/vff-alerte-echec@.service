@@ -1,0 +1,9 @@
+# VFF : courriel quand une unité systemd échoue (OnFailure=, posé par deploy/podman/bin/activer-alertes.sh).
+[Unit]
+Description=VFF - alerte : échec de %i
+# Pas d'alerte sur l'échec de l'alerte elle-même.
+OnFailure=
+
+[Service]
+Type=oneshot
+ExecStart=/srv/vff/code/deploy/podman/bin/alerte.sh "unité en échec : %i" "systemctl status %i"

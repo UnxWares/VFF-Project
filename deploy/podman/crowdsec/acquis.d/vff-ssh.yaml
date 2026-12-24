@@ -1,0 +1,6 @@
+# VFF : connexions SSH lues dans journald (scénarios crowdsecurity/ssh-*).
+source: journalctl
+journalctl_filter:
+  - "_SYSTEMD_UNIT=ssh.service"
+labels:
+  type: syslog

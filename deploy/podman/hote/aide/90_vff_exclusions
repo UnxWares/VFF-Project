@@ -1,0 +1,10 @@
+# VFF : AIDE ne surveille pas les données qui changent par nature (conteneurs, base, caches, journaux, sauvegardes).
+!/var/lib/containers
+!/srv/vff/donnees
+!/srv/vff/sauvegardes
+!/srv/vff/import
+!/var/log
+!/var/lib/crowdsec
+!/var/cache
+!/var/tmp
+!/run

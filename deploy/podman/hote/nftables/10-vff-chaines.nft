@@ -1,0 +1,33 @@
+#!/usr/sbin/nft -f
+# VFF, pile Podman : ce que le pare-feu de base (table inet filtre, deploy/bin/durcir-serveur.sh) doit laisser
+# passer pour les conteneurs. Une règle « drop » d'une table l'emporte sur les « accept » des autres tables : ces
+# ouvertures doivent donc vivre DANS la table filtre. Elles sont rangées dans deux chaînes à nous, appelées par un
+# saut (20-vff-sauts.nft) ; ce fichier ne vide que ces deux chaînes, jamais le reste du jeu de règles.
+# Chargé au démarrage par la ligne « include "/etc/nftables.d/*.nft" » de /etc/nftables.conf, et à chaud par
+# deploy/podman/bin/installer-hote.sh (idempotent).
+
+table inet filtre {
+    chain vff_entree {
+    }
+    chain vff_transfert {
+    }
+}
+
+flush chain inet filtre vff_entree
+flush chain inet filtre vff_transfert
+
+table inet filtre {
+    chain vff_entree {
+        # HTTP/3 (QUIC) de Traefik, qui écoute 443/UDP en IPv4 et IPv6.
+        udp dport 443 accept
+        # Résolveur des conteneurs (aardvark-dns, sur la passerelle de chaque réseau de la pile) : noms des services.
+        iifname "vff*" meta l4proto { tcp, udp } th dport 53 accept
+    }
+
+    chain vff_transfert {
+        # Seul le réseau vff-sortie sort vers Internet ; le tri fin (ports, adresses) est fait plus tôt, dans la
+        # table inet vff_sortie (30-vff-sortie.nft), qui refuse et compte tout le reste.
+        iifname "vffsortie0" oifname != "vff*" accept
+        oifname "vffsortie0" ct state established,related accept
+    }
+}

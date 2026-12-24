@@ -1,0 +1,8 @@
+# VFF : courriel des connexions SSH réussies et des usages de sudo des 5 dernières minutes
+# (deploy/podman/bin/surveiller-journal.sh). Activé par deploy/podman/bin/activer-alertes.sh.
+[Unit]
+Description=VFF - alertes de connexion SSH et de sudo
+
+[Service]
+Type=oneshot
+ExecStart=/srv/vff/code/deploy/podman/bin/surveiller-journal.sh

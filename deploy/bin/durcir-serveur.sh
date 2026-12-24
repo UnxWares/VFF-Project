@@ -66,7 +66,8 @@ apt-get update -qq && apt-get install -y -qq nftables > /dev/null
 cat > /etc/nftables.conf <<'EOF'
 #!/usr/sbin/nft -f
 # Pare-feu de VFF : entrée refusée sauf SSH (limité), HTTP, HTTPS et ICMP. PostgreSQL, Valkey et Reverb n'écoutent
-# que sur la boucle locale. Si des conteneurs sont ajoutés (GlitchTip), revoir la chaîne forward.
+# que sur la boucle locale. Les conteneurs de la pile Podman ont leurs chaînes et leur table dans /etc/nftables.d/
+# (deploy/podman/bin/installer-hote.sh), chargées par l'include de la fin.
 flush ruleset
 
 table inet filtre {
@@ -93,7 +94,11 @@ table inet filtre {
         type filter hook output priority filter; policy accept;
     }
 }
+
+# Ajouts de VFF (deploy/podman/hote/nftables) : chaînes et tables à VFF, jamais de flush.
+include "/etc/nftables.d/*.nft"
 EOF
+install -d -m 755 /etc/nftables.d
 nft -c -f /etc/nftables.conf
 nft -f /etc/nftables.conf
 systemctl enable --quiet nftables

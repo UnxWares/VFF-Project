@@ -1,0 +1,27 @@
+# VFF : notification par courriel des bannissements de CrowdSec, par le relais SMTP de la messagerie d'UnxWares
+# (Hetzner). Modèle : deploy/podman/bin/activer-alertes.sh le copie dans /etc/crowdsec/notifications/vff-courriel.yaml
+# (root, 600) en remplaçant les @VALEURS@ par celles de /etc/vff/alertes.env, puis décommente « notifications »
+# dans /etc/crowdsec/profiles.yaml.
+type: email
+name: vff_courriel
+log_level: info
+format: |
+  {{range . -}}
+  {{$alert := . -}}
+  {{range .Decisions -}}
+  {{.Value}} : {{.Type}} pendant {{.Duration}}, scénario {{.Scenario}}
+  {{end -}}
+  {{end -}}
+smtp_host: "@SMTP_HOTE@"
+smtp_port: @SMTP_PORT@
+smtp_username: "@SMTP_UTILISATEUR@"
+smtp_password: "@SMTP_MOT_DE_PASSE@"
+smtp_auth_type: login
+encryption_type: "@SMTP_CHIFFREMENT@"
+sender_email: "@ALERTE_EXPEDITEUR@"
+sender_name: "CrowdSec VFF"
+receiver_emails:
+  - "@ALERTE_DESTINATAIRE@"
+email_subject: "[VFF] CrowdSec : adresse bannie"
+group_wait: 30s
+group_threshold: 10

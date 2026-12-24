@@ -1,0 +1,5 @@
+# VFF : journal d'accès JSON de Traefik (conteneur vff-traefik), gardé 14 jours par logrotate.
+filenames:
+  - /var/log/vff/traefik/access.log
+labels:
+  type: traefik

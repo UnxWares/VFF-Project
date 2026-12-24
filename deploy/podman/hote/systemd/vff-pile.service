@@ -1,0 +1,24 @@
+# VFF : pile Podman de production (deploy/podman/compose.yaml), relancée à chaque démarrage du serveur.
+# Version des images : /etc/vff/pile.env (VFF_VERSION), écrit par deploy/podman/bin/deployer.sh.
+#   systemctl restart vff-pile   # arrête puis relance tous les conteneurs (les données sont sur /srv/vff/donnees)
+[Unit]
+Description=VFF - pile Podman (Traefik, nginx, PHP, file, planificateur, Reverb, PostgreSQL, Valkey)
+Wants=network-online.target
+After=network-online.target nftables.service crowdsec.service
+RequiresMountsFor=/srv/vff /var/lib/containers
+ConditionPathExists=/etc/vff/pile.env
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/srv/vff/code/deploy/podman
+# Démarre et arrête les conteneurs créés par deployer.sh, tels qu'ils ont été déployés : jamais de recréation au
+# démarrage (un compose.yaml modifié sans déploiement n'est pas appliqué en douce). Podman démarre d'abord les
+# conteneurs requis (PostgreSQL, Valkey) grâce aux dépendances posées à la création.
+ExecStart=/usr/bin/podman compose --env-file /etc/vff/pile.env -f /srv/vff/code/deploy/podman/compose.yaml start
+ExecStop=/usr/bin/podman compose --env-file /etc/vff/pile.env -f /srv/vff/code/deploy/podman/compose.yaml stop
+TimeoutStartSec=15min
+TimeoutStopSec=5min
+
+[Install]
+WantedBy=multi-user.target
