@@ -21,6 +21,10 @@ namespace App\GraphQL\Complexity;
  *     qui demandent chacun de quelques dizaines de millisecondes à quelques secondes : HEAVY.
  *
  * Les valeurs sont décrites dans graphql/schema.graphql (type Query) et sur /docs/api.
+ *
+ * Depuis graphql-php 15.43.2, ces méthodes ne sont plus appelées pour un champ dont les sous-champs dépassent déjà
+ * la limite : le calcul remonte le coût des sous-champs, ce qui suffit à refuser la requête (le refus donne alors
+ * une borne basse du coût complet). Sous la limite, le coût est exact (tests/Feature/GraphQL/QueryLimitsTest.php).
  */
 final class QueryCost
 {

@@ -47,6 +47,11 @@
     const confirmForm = useForm({ code: '' });
     const regenerateForm = useForm({ password: '', code: '' });
     const disableForm = useForm({ password: '', second_factor: '' });
+    /** Erreur du second facteur : saisi dans `second_factor`, rendu par le serveur sous la clé envoyée. */
+    const disableFactorError = $derived.by(() => {
+        const errors = /** @type {Record<string, string | undefined>} */ (disableForm.errors);
+        return errors.second_factor ?? errors.code ?? errors.recovery_code;
+    });
     let disableDialog = $state();
     let copyStatus = $state('');
 
@@ -493,9 +498,7 @@
                 <Field
                     id="disable-code"
                     label={$i18n.t('two_factor.code_or_recovery_label')}
-                    error={disableForm.errors.second_factor ??
-                        disableForm.errors.code ??
-                        disableForm.errors.recovery_code}
+                    error={disableFactorError}
                     required
                 >
                     {#snippet children(attrs)}
