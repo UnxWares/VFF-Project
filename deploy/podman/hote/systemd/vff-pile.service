@@ -17,7 +17,8 @@ WorkingDirectory=/srv/vff/code/deploy/podman
 # un dans l'ordre des dépendances, avec des reprises (au démarrage du 24/12/2026, `podman compose start`, qui lance
 # tout à la fois, a laissé le planificateur arrêté).
 ExecStart=/srv/vff/code/deploy/podman/bin/demarrer-pile.sh
-ExecStop=/usr/bin/podman compose --env-file /etc/vff/pile.env -f /srv/vff/code/deploy/podman/compose.yaml stop
+# Les deux Valkey enregistrent sur disque avant l'arrêt (leur image ne leur transmet pas le signal d'arrêt).
+ExecStop=/srv/vff/code/deploy/podman/bin/arreter-pile.sh
 TimeoutStartSec=15min
 TimeoutStopSec=5min
 
