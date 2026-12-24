@@ -89,7 +89,10 @@ class PageQueryBudgetTest extends TestCase
             // 5 : les versions des données de chaque ère (MapDataCache::eraVersions, 10/12/2026), deux lectures
             // gardées une minute puis relues après la réponse : la visite suivante en fait 2.
             'carte' => ['/maps', 5],
-            'annuaire des lignes' => ['/lines', 10],
+            // 12 depuis le 24/12/2026 : compteurs sans filtre gardés sous la version des données (LineDirectory::facets),
+            // lue à la première visite (versions des ères, départements et rattachements des gares) ; la visite suivante
+            // en fait 5 au lieu de 9 (test_lines_directory_counts_are_read_from_the_cache_on_the_next_visit).
+            'annuaire des lignes' => ['/lines', 12],
             'annuaire des gares' => ['/stations', 7],
             'matériel' => ['/materials', 4],
             'accidents' => ['/accidents', 5],
@@ -103,6 +106,16 @@ class PageQueryBudgetTest extends TestCase
         $queries = $this->queriesOf($url);
 
         $this->assertLessThanOrEqual($budget, count($queries), "{$url} : ".count($queries)." requêtes\n".implode("\n", $queries));
+    }
+
+    public function test_lines_directory_counts_are_read_from_the_cache_on_the_next_visit(): void
+    {
+        $this->queriesOf('/lines');
+        $warm = $this->queriesOf('/lines');
+
+        // Ère, page de lignes et son total, résumé des lignes de la page, version des départements et des rattachements.
+        $this->assertLessThanOrEqual(5, count($warm), count($warm)." requêtes à la seconde visite\n".implode("\n", $warm));
+        $this->assertSame([], array_values(array_filter($warm, fn (string $sql): bool => str_contains($sql, 'COUNT(DISTINCT'))));
     }
 
     public function test_line_sheet_stays_within_its_query_budget(): void
