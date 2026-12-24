@@ -41,6 +41,8 @@ return [
     'scope_read' => 'Lecture',
     'scope_contribute' => 'Lecture et contributions',
     'blocked_suspended' => 'Votre compte est suspendu : vous ne pouvez pas créer de jeton, et l’API refuse vos jetons jusqu’à la fin de la suspension.',
+    'blocked_two_factor' => 'Votre rôle exige la double authentification avant de créer un jeton d’accès.',
+    'two_factor_link' => 'Activer la double authentification',
     'blocked_max' => 'Vous avez :max jetons, le nombre maximal. Révoquez-en un pour en créer un autre.',
     'new_title' => 'Copiez votre jeton maintenant',
     'new_text' => 'Il ne sera plus affiché. Gardez-le comme un mot de passe : la personne qui le détient utilise votre limite.',
@@ -54,6 +56,7 @@ return [
         'name_required' => 'Donnez un nom au jeton.',
         'name_max' => 'Le nom du jeton fait :max caractères au plus.',
         'suspended' => 'Votre compte est suspendu : vous ne pouvez pas créer de jeton.',
+        'two_factor_required' => 'Votre rôle exige la double authentification avant de créer un jeton : activez-la dans votre profil.',
         'too_many' => 'Vous avez déjà :max jetons, le nombre maximal. Révoquez-en un pour en créer un autre.',
     ],
 

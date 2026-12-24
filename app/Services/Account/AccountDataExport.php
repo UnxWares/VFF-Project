@@ -5,7 +5,9 @@ namespace App\Services\Account;
 use App\Models\Contribution;
 use App\Models\DatabaseNotification;
 use App\Models\ErrorReport;
+use App\Models\TwoFactorTrustedDevice;
 use App\Models\User;
+use App\Services\Auth\TwoFactor\RecoveryCodes;
 use App\Services\Reputation\ReputationLevels;
 use App\Services\Webhooks\WebhookSubscriptions;
 use Illuminate\Support\Carbon;
@@ -17,16 +19,16 @@ use Laravel\Sanctum\PersonalAccessToken;
  * un document JSON structuré, lisible par une machine, avec tout ce que VFF garde du compte.
  *
  * Clés en anglais et dates ISO 8601 : un format stable, indépendant de la langue de la page.
- * Le mot de passe (haché), le jeton « se souvenir de moi », les jetons d'API eux-mêmes et les
- * secrets de signature des webhooks ne sont jamais exportés : ce sont des secrets, pas des
- * informations sur la personne.
+ * Le mot de passe (haché), le jeton « se souvenir de moi », les jetons d'API eux-mêmes, les
+ * secrets de signature des webhooks, le secret de la double authentification et les empreintes des
+ * codes de secours ne sont jamais exportés : ce sont des secrets, pas des informations sur la personne.
  */
 final readonly class AccountDataExport
 {
     public function __construct(private ReputationLevels $levels, private WebhookSubscriptions $webhooks) {}
 
-    /** Version du format, à incrémenter si la structure change (3 : abonnements webhook). */
-    public const FORMAT_VERSION = 3;
+    /** Version du format, à incrémenter si la structure change (3 : abonnements webhook ; 4 : double authentification). */
+    public const FORMAT_VERSION = 4;
 
     /** @return array<string, mixed> */
     public function for(User $user): array
@@ -141,6 +143,18 @@ final readonly class AccountDataExport
                 ])->all(),
             // Abonnements webhook : adresse, événements, état et dernières livraisons ; jamais le secret.
             'webhooks' => $this->webhooks->forExport($user),
+            // Double authentification : date d'activation, codes de secours restants, appareils de confiance
+            // (dates seulement) ; jamais le secret ni les codes.
+            'two_factor' => [
+                'enabled_at' => $user->hasTwoFactorEnabled() ? $user->two_factor_confirmed_at?->toIso8601String() : null,
+                'recovery_codes_remaining' => $user->hasTwoFactorEnabled() ? RecoveryCodes::remaining($user) : 0,
+                'trusted_devices' => $user->trustedDevices()->orderBy('id')->get()
+                    ->map(fn (TwoFactorTrustedDevice $d): array => [
+                        'created_at' => $d->created_at?->toIso8601String(),
+                        'last_used_at' => $d->last_used_at?->toIso8601String(),
+                        'expires_at' => $d->expires_at->toIso8601String(),
+                    ])->all(),
+            ],
         ];
     }
 

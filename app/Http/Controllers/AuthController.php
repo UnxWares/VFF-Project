@@ -5,7 +5,10 @@ namespace App\Http\Controllers;
 use App\Enums\LegalDocument;
 use App\Enums\UserRole;
 use App\Models\User;
+use App\Services\Auth\TwoFactor\TrustedDevices;
+use App\Services\Auth\TwoFactor\TwoFactorSession;
 use App\Support\Auth\AccountRules;
+use Illuminate\Auth\SessionGuard;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -28,11 +31,18 @@ use Inertia\Response;
  *     (config/legal.php) sont enregistrées avec le compte et figurent dans l'export de ses données.
  *   - Connexion limitée à MAX_LOGIN_ATTEMPTS échecs par minute pour un couple
  *     e-mail + IP (force brute), comme le LoginRequest de Breeze.
+ *   - Double authentification active : la connexion se fait en deux temps. Le mot de passe juste ne
+ *     connecte pas encore ; la session (nouvel identifiant) retient le compte en attente et la page du
+ *     code s'ouvre (TwoFactorChallengeController), sauf depuis un appareil de confiance
+ *     (TrustedDevices, 30 jours au plus).
  */
 class AuthController extends Controller
 {
     /** Échecs de connexion tolérés par minute pour un même e-mail depuis une même IP. */
     public const MAX_LOGIN_ATTEMPTS = 5;
+
+    /** Durée de « se souvenir de moi » pour un validateur ou un administrateur : 30 jours. */
+    public const PRIVILEGED_REMEMBER_MINUTES = 30 * 24 * 60;
 
     public function showLogin(): Response
     {
@@ -61,7 +71,11 @@ class AuthController extends Controller
             ]);
         }
 
-        if (! Auth::attempt($credentials, $remember)) {
+        // Mot de passe vérifié sans connecter (délai constant de Laravel, comme Auth::attempt) : la
+        // connexion n'a lieu qu'une fois le second facteur vérifié, s'il est actif.
+        $guard = self::sessionGuard();
+        $user = $guard->validate($credentials) ? $guard->getLastAttempted() : null;
+        if (! $user instanceof User) {
             RateLimiter::hit($throttleKey, 60);
 
             return back()
@@ -70,9 +84,42 @@ class AuthController extends Controller
         }
 
         RateLimiter::clear($throttleKey);
-        $request->session()->regenerate();
+        if (config('hashing.rehash_on_login', true)) {
+            $guard->getProvider()->rehashPasswordIfRequired($user, $credentials);
+        }
+
+        if ($user->hasTwoFactorEnabled() && ! TrustedDevices::recognises($request, $user)) {
+            TwoFactorSession::startPending($request, $user, $remember);
+
+            return redirect()->route('two-factor.challenge');
+        }
+
+        self::completeLogin($request, $user, $remember);
 
         return redirect()->intended(route('home'));
+    }
+
+    /**
+     * Connecte le compte (mot de passe et, s'il est actif, second facteur vérifiés) : nouvel identifiant
+     * de session, état de la double authentification retenu (EnsureTwoFactorSessionIsCurrent).
+     * « Se souvenir de moi » d'un validateur ou d'un administrateur dure 30 jours au plus, au lieu des
+     * 400 jours de Laravel : un cookie de connexion durable ouvre la relecture et l'administration.
+     */
+    public static function completeLogin(Request $request, User $user, bool $remember): void
+    {
+        $guard = self::sessionGuard();
+        if ($remember && $user->hasReviewerRole()) {
+            $guard->setRememberDuration(self::PRIVILEGED_REMEMBER_MINUTES);
+        }
+        $guard->login($user, $remember);
+        TwoFactorSession::forgetPending($request);
+        $request->session()->regenerate();
+        TwoFactorSession::markState($request, $user);
+    }
+
+    private static function sessionGuard(): SessionGuard
+    {
+        return Auth::guard('web');
     }
 
     public function register(Request $request): RedirectResponse
@@ -96,8 +143,7 @@ class AuthController extends Controller
         ]);
         $user->save();
 
-        Auth::login($user);
-        $request->session()->regenerate();
+        self::completeLogin($request, $user, false);
 
         return redirect()->route('home')
             ->with('success', __('auth.registered'));

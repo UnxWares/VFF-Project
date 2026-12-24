@@ -5,6 +5,19 @@ Les entrées sont datées, la plus récente en premier. Un champ n'est retiré q
 spécification OpenAPI, `@deprecated` dans le schéma GraphQL) et annoncé ici. Un test (`ApiContractTest`) compare l'API à un instantané
 versionné (`tests/Fixtures/api-contract.json`) et échoue si un champ, un paramètre ou une valeur disparaît sans cette annonce.
 
+## 24/12/2026
+
+### Ajouts
+
+- Mutation GraphQL `validateContribution` : nouveau code d'erreur `two_factor_required` (`extensions.code`), pour un
+  validateur ou un administrateur dont la double authentification n'est pas active quand le réglage du site l'impose
+  à son rôle (`TWO_FACTOR_REQUIRED_ROLES`, vide par défaut : aucun rôle concerné aujourd'hui). Message en anglais ;
+  `data.validateContribution` vaut `null`, rien n'est écrit. Les autres codes ne changent pas.
+- Jetons d'API personnels : quand le même réglage vise son rôle, un compte sans double authentification ne peut plus en
+  créer depuis son profil. Les jetons existants restent valables ; la lecture de l'API ne change pas.
+- `GET /api/user` (jeton `auth:sanctum`) : aucun champ ajouté ni retiré ; les colonnes de la double authentification
+  (secret chiffré, empreintes des codes de secours, dernier pas accepté) ne sont jamais sérialisées.
+
 ## 10/12/2026
 
 ### Ajouts

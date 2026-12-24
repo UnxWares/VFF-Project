@@ -263,6 +263,7 @@ return [
             'account_suspended' => 'Konto gesperrt; extensions.suspended_until nennt das Ende, falls es eines gibt.',
             'daily_limit_reached' => 'Das Konto hat heute bereits 30 Vorschläge gesendet, Website und API zusammen (extensions.limit). Für Prüfer und Administratoren gilt diese Grenze nicht.',
             'forbidden' => 'Sichtung durch ein Konto, das weder Prüfer noch Administrator ist.',
+            'two_factor_required' => 'Sichtung durch einen Prüfer oder Administrator ohne aktive Zwei-Faktor-Authentifizierung: Für die Sichtung ist sie Pflicht, sie wird im Profil aktiviert.',
             'not_found' => 'unbekannter oder von einem Administrator entfernter Beitrag.',
             'own_contribution' => 'Sichtung des eigenen Beitrags.',
             'already_closed' => 'Beitrag bereits abgelehnt oder veröffentlicht.',

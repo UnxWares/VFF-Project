@@ -21,6 +21,9 @@ use GraphQL\Error\ProvidesExtensions;
  *   - account_suspended : compte suspendu ;
  *   - too_many_requests : limite de débit atteinte, chaque mutation comptant pour une requête ;
  *   - forbidden : relecture demandée par un compte qui n'est ni validateur ni administrateur ;
+ *   - two_factor_required : relecture demandée par un validateur ou un administrateur dont la double
+ *     authentification n'est pas active, quand le réglage auth.two_factor.required_roles l'impose à son
+ *     rôle (aucun rôle par défaut) ;
  *   - not_found : contribution inconnue ou retirée ;
  *   - own_contribution : relecture de sa propre contribution ;
  *   - already_closed : contribution déjà refusée ou publiée ;
@@ -85,6 +88,11 @@ final class ContributionApiError extends \Exception implements ClientAware, Prov
         return new self("Daily limit reached: an account can send {$max} proposals per day (website and API together). Validators and administrators are exempt. Try again tomorrow.", 'daily_limit_reached', [
             'limit' => $max,
         ]);
+    }
+
+    public static function twoFactorRequired(): self
+    {
+        return new self('Reviewing requires two-factor authentication: turn it on in your profile on the site (Profile, Two-factor authentication).', 'two_factor_required');
     }
 
     public static function forbidden(): self

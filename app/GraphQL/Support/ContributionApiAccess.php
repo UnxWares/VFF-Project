@@ -19,7 +19,9 @@ use Illuminate\Support\Facades\Auth;
  *   - session du site (cookie, StartGraphQLSession), avec le contrôle CSRF du site (SessionCsrfCheck).
  *
  * Puis les règles du site : un compte suspendu ne contribue ni ne relit (comme le middleware
- * `not.suspended`), et seule une personne validatrice ou administratrice relit.
+ * `not.suspended`), et seule une personne validatrice ou administratrice relit, avec la double
+ * authentification active si le réglage auth.two_factor.required_roles l'impose à son rôle (comme le
+ * middleware `two-factor` des pages /validate).
  *
  * Débit : chaque mutation compte pour une requête dans la limite `public-api`. Le middleware compte la
  * requête HTTP, donc sa première mutation ; chaque mutation suivante de la même requête (alias,
@@ -56,6 +58,11 @@ final readonly class ContributionApiAccess
     public function reviewer(Request $request): User
     {
         $user = $this->contributor($request);
+        // Relecteur sans double authentification alors que le réglage l'impose à son rôle : refus qui dit
+        // quoi faire.
+        if ($user->hasReviewerRole() && ! $user->meetsTwoFactorRequirement()) {
+            throw ContributionApiError::twoFactorRequired();
+        }
         if (! $user->isReviewer()) {
             throw ContributionApiError::forbidden();
         }

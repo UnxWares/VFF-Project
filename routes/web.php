@@ -8,6 +8,7 @@ use App\Http\Controllers\AccountController;
 use App\Http\Controllers\AccountModerationController;
 use App\Http\Controllers\ApiTokenController;
 use App\Http\Controllers\Auth\PasswordResetController;
+use App\Http\Controllers\Auth\TwoFactorChallengeController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ChronologyController;
 use App\Http\Controllers\CommuneController;
@@ -52,6 +53,7 @@ use App\Http\Controllers\StationController;
 use App\Http\Controllers\StationTrackLayoutPageController;
 use App\Http\Controllers\TouristRailwayController;
 use App\Http\Controllers\TraceEditorController;
+use App\Http\Controllers\TwoFactorController;
 use App\Http\Controllers\WebhookSubscriptionController;
 use App\Http\Middleware\SetLocale;
 use App\Models\Station;
@@ -243,6 +245,10 @@ Route::middleware('guest')->group(function (): void {
 
     Route::get('/reset-password/{token}', [PasswordResetController::class, 'showReset'])->name('password.reset');
     Route::post('/reset-password', [PasswordResetController::class, 'reset'])->middleware('throttle:auth-password-ip')->name('password.update');
+
+    // Second temps de la connexion (double authentification active) : code de l'application ou code de secours.
+    Route::get('/two-factor-challenge', [TwoFactorChallengeController::class, 'show'])->name('two-factor.challenge');
+    Route::post('/two-factor-challenge', [TwoFactorChallengeController::class, 'store'])->middleware('throttle:auth-two-factor-ip');
 });
 
 Route::middleware('auth')->group(function (): void {
@@ -264,6 +270,18 @@ Route::middleware('auth')->group(function (): void {
     Route::post('/profile/webhooks', [WebhookSubscriptionController::class, 'store'])->middleware(['not.suspended', 'throttle:10,1'])->name('profile.webhooks.store');
     Route::post('/profile/webhooks/{subscription}/enable', [WebhookSubscriptionController::class, 'enable'])->whereNumber('subscription')->middleware(['not.suspended', 'throttle:30,1'])->name('profile.webhooks.enable');
     Route::delete('/profile/webhooks/{subscription}', [WebhookSubscriptionController::class, 'destroy'])->whereNumber('subscription')->middleware('throttle:30,1')->name('profile.webhooks.destroy');
+
+    // Double authentification (facultative ; obligatoire pour les rôles de auth.two_factor.required_roles) : activation sur mot de passe puis
+    // premier code, codes de secours, désactivation sur mot de passe et code, appareils de confiance.
+    Route::prefix('profile/two-factor')->name('two-factor.')->controller(TwoFactorController::class)->group(function (): void {
+        Route::get('/', 'show')->name('show');
+        Route::post('/', 'store')->middleware('throttle:6,1')->name('store');
+        Route::post('/confirm', 'confirm')->middleware('throttle:10,1')->name('confirm');
+        Route::delete('/setup', 'cancel')->middleware('throttle:10,1')->name('cancel');
+        Route::post('/recovery-codes', 'regenerate')->middleware('throttle:6,1')->name('recovery-codes');
+        Route::delete('/', 'destroy')->middleware('throttle:6,1')->name('destroy');
+        Route::delete('/devices', 'forgetDevices')->middleware('throttle:10,1')->name('devices.destroy');
+    });
 
     // Notifications sur le site (suite donnée aux contributions, relectures en attente).
     Route::get('/notifications', [NotificationController::class, 'index'])->name('notifications.index');
@@ -305,48 +323,54 @@ Route::middleware('auth')->group(function (): void {
         Route::get('/feature/{kind}/{id}', 'feature')->whereIn('kind', ['trace', 'segment', 'line'])->whereNumber('id')->name('feature');
     });
 
-    // Validators dashboard (auth + role check côté controller)
-    Route::get('/validate', [ContributionController::class, 'validateList'])->middleware('not.suspended')->name('validate.index');
-    Route::post('/validate/{id}/approve', [ContributionController::class, 'approve'])->whereNumber('id')->middleware('not.suspended')->name('validate.approve');
-    Route::post('/validate/{id}/reject', [ContributionController::class, 'reject'])->whereNumber('id')->middleware('not.suspended')->name('validate.reject');
-    // Signalements d'erreur envoyés depuis les fiches (validateurs et administrateurs, ErrorReportPolicy).
-    Route::get('/validate/reports', [ErrorReportReviewController::class, 'index'])->middleware('not.suspended')->name('validate.reports.index');
-    // Lien des notifications : renvoie vers l'onglet et la page de la liste qui montrent ce signalement.
-    Route::get('/validate/reports/{report}', [ErrorReportReviewController::class, 'show'])->whereNumber('report')->middleware('not.suspended')->name('validate.reports.show');
-    Route::patch('/validate/reports/{report}', [ErrorReportReviewController::class, 'update'])->whereNumber('report')->middleware('not.suspended')->name('validate.reports.update');
-    // Retrait d'une contribution non publiée par un administrateur (motif envoyé à l'auteur).
-    Route::delete('/validate/{contribution}', ContributionRemovalController::class)->whereNumber('contribution')->middleware('not.suspended')->name('validate.remove');
-    // Comptes (administrateurs, UserPolicy) : liste, suspension avec motif et fin facultative, levée.
-    Route::get('/validate/accounts', [AccountModerationController::class, 'index'])->middleware('not.suspended')->name('validate.accounts.index');
-    Route::post('/validate/accounts/{user}/suspension', [AccountModerationController::class, 'suspend'])->whereNumber('user')->middleware('not.suspended')->name('validate.accounts.suspend');
-    Route::delete('/validate/accounts/{user}/suspension', [AccountModerationController::class, 'lift'])->whereNumber('user')->middleware('not.suspended')->name('validate.accounts.lift');
-    // Graphe ferroviaire d'une ère et ses diagnostics (administrateurs, UserPolicy::viewNetworkGraph ;
-    // pas dans l'API publique, voir docs/GRAPHE-ADMIN.md).
-    Route::prefix('validate/graph')->name('validate.graph.')->controller(NetworkGraphAdminController::class)->middleware('not.suspended')->group(function (): void {
-        Route::get('/', 'index')->name('index');
-        Route::get('/{year}/diagnostics', 'diagnostics')->where('year', '[0-9]{1,4}')->name('diagnostics');
-        Route::get('/{year}/diagnostics/{check}.csv', 'export')->where('year', '[0-9]{1,4}')
-            ->whereIn('check', GraphDiagnostics::CHECKS)->name('export');
-        Route::get('/{year}/diagnostics/{check}', 'check')->where('year', '[0-9]{1,4}')
-            ->whereIn('check', GraphDiagnostics::CHECKS)->name('check');
-        Route::get('/{year}/tiles/{layer}/{z}/{x}/{y}.mvt', 'tile')
-            ->where(['year' => '[0-9]{1,4}', 'z' => '[0-9]{1,2}', 'x' => '[0-9]{1,7}', 'y' => '[0-9]{1,7}'])
-            ->whereIn('layer', GraphTiles::LAYERS)->name('tiles');
-        // Identifiant borné à 18 chiffres : au-delà, il ne tient plus dans un entier PHP (erreur 500).
-        Route::get('/{year}/features/{kind}/{id}', 'feature')->where(['year' => '[0-9]{1,4}', 'id' => '[0-9]{1,18}'])
-            ->whereIn('kind', GraphFeatureDetails::KINDS)->name('feature');
-    });
-    // Audit des tronçons (administrateurs, mêmes droits que le graphe ; notes calculées par
-    // vff:audit-segments, docs/AUDIT-TRONCONS.md ; lecture publique par l'API).
-    Route::prefix('validate/audit/segments')->name('validate.audit.segments.')->controller(SegmentAuditAdminController::class)->middleware('not.suspended')->group(function (): void {
-        Route::get('/', 'index')->name('index');
-        Route::get('/export.csv', 'export')->name('export');
-    });
-    // Audit des gares (administrateurs, mêmes droits que le graphe ; docs/AUDIT-GARES.md) : file de
-    // relecture, fiche d'une gare (JSON), export CSV. Lecture seule.
-    Route::prefix('validate/audit/stations')->name('validate.audit.stations.')->controller(StationAuditAdminController::class)->middleware('not.suspended')->group(function (): void {
-        Route::get('/', 'index')->name('index');
-        Route::get('/export.csv', 'export')->name('export');
-        Route::get('/{station}', 'show')->where('station', '[0-9]{1,18}')->name('show');
+    // Relecture et administration (/validate…) : double authentification exigée des rôles que le réglage
+    // auth.two_factor.required_roles désigne (aucun par défaut ; RequireTwoFactor : renvoi vers son activation). Une
+    // route ajoutée sous /validate doit rester dans ce groupe (tests/Feature/Auth/TwoFactorProtectedRoutesTest le
+    // vérifie pour chacune).
+    Route::middleware('two-factor')->group(function (): void {
+        // Validators dashboard (auth + role check côté controller)
+        Route::get('/validate', [ContributionController::class, 'validateList'])->middleware('not.suspended')->name('validate.index');
+        Route::post('/validate/{id}/approve', [ContributionController::class, 'approve'])->whereNumber('id')->middleware('not.suspended')->name('validate.approve');
+        Route::post('/validate/{id}/reject', [ContributionController::class, 'reject'])->whereNumber('id')->middleware('not.suspended')->name('validate.reject');
+        // Signalements d'erreur envoyés depuis les fiches (validateurs et administrateurs, ErrorReportPolicy).
+        Route::get('/validate/reports', [ErrorReportReviewController::class, 'index'])->middleware('not.suspended')->name('validate.reports.index');
+        // Lien des notifications : renvoie vers l'onglet et la page de la liste qui montrent ce signalement.
+        Route::get('/validate/reports/{report}', [ErrorReportReviewController::class, 'show'])->whereNumber('report')->middleware('not.suspended')->name('validate.reports.show');
+        Route::patch('/validate/reports/{report}', [ErrorReportReviewController::class, 'update'])->whereNumber('report')->middleware('not.suspended')->name('validate.reports.update');
+        // Retrait d'une contribution non publiée par un administrateur (motif envoyé à l'auteur).
+        Route::delete('/validate/{contribution}', ContributionRemovalController::class)->whereNumber('contribution')->middleware('not.suspended')->name('validate.remove');
+        // Comptes (administrateurs, UserPolicy) : liste, suspension avec motif et fin facultative, levée.
+        Route::get('/validate/accounts', [AccountModerationController::class, 'index'])->middleware('not.suspended')->name('validate.accounts.index');
+        Route::post('/validate/accounts/{user}/suspension', [AccountModerationController::class, 'suspend'])->whereNumber('user')->middleware('not.suspended')->name('validate.accounts.suspend');
+        Route::delete('/validate/accounts/{user}/suspension', [AccountModerationController::class, 'lift'])->whereNumber('user')->middleware('not.suspended')->name('validate.accounts.lift');
+        // Graphe ferroviaire d'une ère et ses diagnostics (administrateurs, UserPolicy::viewNetworkGraph ;
+        // pas dans l'API publique, voir docs/GRAPHE-ADMIN.md).
+        Route::prefix('validate/graph')->name('validate.graph.')->controller(NetworkGraphAdminController::class)->middleware('not.suspended')->group(function (): void {
+            Route::get('/', 'index')->name('index');
+            Route::get('/{year}/diagnostics', 'diagnostics')->where('year', '[0-9]{1,4}')->name('diagnostics');
+            Route::get('/{year}/diagnostics/{check}.csv', 'export')->where('year', '[0-9]{1,4}')
+                ->whereIn('check', GraphDiagnostics::CHECKS)->name('export');
+            Route::get('/{year}/diagnostics/{check}', 'check')->where('year', '[0-9]{1,4}')
+                ->whereIn('check', GraphDiagnostics::CHECKS)->name('check');
+            Route::get('/{year}/tiles/{layer}/{z}/{x}/{y}.mvt', 'tile')
+                ->where(['year' => '[0-9]{1,4}', 'z' => '[0-9]{1,2}', 'x' => '[0-9]{1,7}', 'y' => '[0-9]{1,7}'])
+                ->whereIn('layer', GraphTiles::LAYERS)->name('tiles');
+            // Identifiant borné à 18 chiffres : au-delà, il ne tient plus dans un entier PHP (erreur 500).
+            Route::get('/{year}/features/{kind}/{id}', 'feature')->where(['year' => '[0-9]{1,4}', 'id' => '[0-9]{1,18}'])
+                ->whereIn('kind', GraphFeatureDetails::KINDS)->name('feature');
+        });
+        // Audit des tronçons (administrateurs, mêmes droits que le graphe ; notes calculées par
+        // vff:audit-segments, docs/AUDIT-TRONCONS.md ; lecture publique par l'API).
+        Route::prefix('validate/audit/segments')->name('validate.audit.segments.')->controller(SegmentAuditAdminController::class)->middleware('not.suspended')->group(function (): void {
+            Route::get('/', 'index')->name('index');
+            Route::get('/export.csv', 'export')->name('export');
+        });
+        // Audit des gares (administrateurs, mêmes droits que le graphe ; docs/AUDIT-GARES.md) : file de
+        // relecture, fiche d'une gare (JSON), export CSV. Lecture seule.
+        Route::prefix('validate/audit/stations')->name('validate.audit.stations.')->controller(StationAuditAdminController::class)->middleware('not.suspended')->group(function (): void {
+            Route::get('/', 'index')->name('index');
+            Route::get('/export.csv', 'export')->name('export');
+            Route::get('/{station}', 'show')->where('station', '[0-9]{1,18}')->name('show');
+        });
     });
 });

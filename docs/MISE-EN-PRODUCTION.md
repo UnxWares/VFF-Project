@@ -289,6 +289,7 @@ Valeurs de `.env` contrôlées par le script (les autres gardent leur défaut de
 | `VFF_BASEMAP_ONLINE`, `VFF_BASEMAP_ACCEL_REDIRECT` | `true` (fond libre en ligne, décision du 23/11/2026), `/_basemap/` : étape 15 |
 | Commons | étape 16 |
 | `HEALTH_TOKEN`, `SENTRY_LARAVEL_DSN`, `APP_VERSION` | étape 17 |
+| `TWO_FACTOR_REQUIRED_ROLES` | vide : double authentification facultative pour tous (décision du 24/12/2026) ; `validator,admin` pour l'imposer aux relecteurs et aux administrateurs (pages `/validate`, relecture GraphQL, jetons d'API) |
 
 - Contrôle : `--verifier --etape application` sans `MANQUE`.
 - Retour arrière : `git -C /srv/vff checkout <commit précédent>` puis relancer l'étape ; `.env` est copié à la main
@@ -584,4 +585,9 @@ nouvelle ; avec migration, restauration de la sauvegarde, étape 8).
 
 - La machine de production et celle de Kener (adresses).
 - Décidé le 23/11 : la messagerie est celle d'UnxWares chez Hetzner (`contact@`, `privacy@`, étape 19) ; la destination des sauvegardes est Infomaniak Swiss Backup, compartiment à part, clés d'écriture seule (étape 7) ; `VFF_BASEMAP_ONLINE` passe à vrai à la mise en production, avec l'archive auto-hébergée (étape 15) et OpenFreeMap seulement en secours.
+- Décidé le 24/12 : la double authentification (application d'authentification, codes de secours) reste facultative
+  pour tous, rôles privilégiés compris ; le profil la propose aux validateurs et aux administrateurs. Pour l'imposer
+  plus tard : `TWO_FACTOR_REQUIRED_ROLES=validator,admin`, puis `php artisan config:cache`. Un membre qui a perdu son
+  téléphone et ses codes de secours : `php artisan vff:two-factor-reset <adresse>`, après avoir vérifié son identité
+  hors du site.
 - Reste à fournir : le relais d'envoi et les deux boîtes de la messagerie, les clés du compartiment, les comptes, jetons et webhooks du poste à ne pas mettre en production (étape 4).

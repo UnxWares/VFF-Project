@@ -9,6 +9,7 @@
     import ReputationFigures from '$components/Reputation/ReputationFigures.svelte';
     import { focusFirstError } from './authForm.js';
     import { reportDate } from '$lib/errorReport.js';
+    import { dismissInvite, inviteDismissed } from '$lib/twoFactor.js';
     import { LOCALES, i18n } from '$lib/i18n.js';
 
     /**
@@ -16,8 +17,28 @@
      * `suspension` : suspension en cours (motif, début, fin éventuelle), sinon null.
      * `api_access` : jetons d'API personnels et limite du compte (ApiTokens::forProfile).
      * `webhooks` : abonnements webhook et leurs dernières livraisons (WebhookSubscriptions::forProfile).
+     * `two_factor` : double authentification active, imposée au rôle, invitation des relecteurs.
      */
-    let { profile, reputation, suspension = null, api_access = null, webhooks = null } = $props();
+    let {
+        profile,
+        reputation,
+        suspension = null,
+        api_access = null,
+        webhooks = null,
+        two_factor = null,
+    } = $props();
+
+    // Invitation discrète des validateurs et des administrateurs, refermable (stockage local du navigateur).
+    let inviteClosed = $state(
+        typeof localStorage === 'undefined' ? false : inviteDismissed(localStorage),
+    );
+    let showInvite = $derived(Boolean(two_factor?.invite) && !inviteClosed);
+
+    function closeInvite() {
+        dismissInvite(typeof localStorage === 'undefined' ? null : localStorage);
+        inviteClosed = true;
+        document.getElementById('two-factor-title')?.focus();
+    }
 
     // PUT pour matcher la route REST `Route::put('/profile', ...)`.
     // Inertia transmet automatiquement _method=PUT en POST + CSRF. Valeurs de départ du formulaire.
@@ -245,6 +266,49 @@
                     </form>
                 </section>
 
+                {#if two_factor}
+                    <section class="security" aria-labelledby="two-factor-title">
+                        <h2 id="two-factor-title" class="vff-section-title" tabindex="-1">
+                            {$i18n.t('two_factor.title')}
+                        </h2>
+                        {#if showInvite}
+                            <Notice
+                                tone="info"
+                                live="off"
+                                title={$i18n.t('two_factor.invite.title')}
+                            >
+                                <p>{$i18n.t('two_factor.invite.text')}</p>
+                                <button type="button" class="invite-close" onclick={closeInvite}>
+                                    {$i18n.t('two_factor.invite.dismiss')}
+                                </button>
+                            </Notice>
+                        {/if}
+                        <div class="vff-panel security-panel">
+                            <p>
+                                <span class="vff-badge {two_factor.enabled ? 'success' : 'muted'}"
+                                    >{$i18n.t(
+                                        two_factor.enabled
+                                            ? 'two_factor.status.on'
+                                            : 'two_factor.status.off',
+                                    )}</span
+                                >
+                                {two_factor.required && !two_factor.enabled
+                                    ? $i18n.t('two_factor.required.redirected')
+                                    : $i18n.t('two_factor.subtitle')}
+                            </p>
+                            <Link
+                                class="vff-btn {two_factor.enabled ? 'secondary' : 'primary'}"
+                                href="/profile/two-factor"
+                                >{$i18n.t(
+                                    two_factor.enabled
+                                        ? 'two_factor.profile.manage'
+                                        : 'two_factor.profile.enable',
+                                )}</Link
+                            >
+                        </div>
+                    </section>
+                {/if}
+
                 {#if api_access}
                     <div class="api-area">
                         <ApiTokens access={api_access} />
@@ -431,7 +495,8 @@
         margin-top: 4px;
     }
 
-    /* Jetons d'API puis Mes données : sous le formulaire, dans la même colonne. */
+    /* Double authentification, jetons d'API puis Mes données : sous le formulaire, dans la même colonne. */
+    .security,
     .api-area,
     .my-data {
         grid-column: 2;
@@ -440,6 +505,49 @@
     }
     .my-data :global(.vff-section-title) {
         margin: 0 0 var(--vff-space-3);
+    }
+    .security {
+        display: flex;
+        flex-direction: column;
+        gap: var(--vff-space-4, 16px);
+    }
+    .security :global(.vff-section-title) {
+        margin: 0;
+    }
+    .security :global(.vff-notice p) {
+        margin: 0 0 var(--vff-space-2);
+    }
+    .security-panel {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: var(--vff-space-3);
+    }
+    .security-panel p {
+        max-width: var(--vff-measure);
+        margin: 0;
+        font-size: var(--vff-fs-body);
+        line-height: var(--vff-lh-body);
+    }
+    .security-panel .vff-badge {
+        margin-right: var(--vff-space-2);
+    }
+    /* Fermeture de l'invitation : un lien d'action discret, cible de 44 px. */
+    .invite-close {
+        min-height: 44px;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--vff-link);
+        font: inherit;
+        font-weight: 600;
+        text-align: left;
+        text-decoration: underline;
+        text-underline-offset: 0.18em;
+        cursor: pointer;
+    }
+    .invite-close:hover {
+        text-decoration-thickness: 2px;
     }
     .data-intro {
         max-width: var(--vff-measure);
@@ -520,6 +628,7 @@
         .identity {
             max-width: 420px;
         }
+        .security,
         .api-area,
         .my-data {
             grid-column: auto;
@@ -530,6 +639,7 @@
             padding: 20px 16px;
         }
         .actions :global(.vff-btn),
+        .security-panel :global(.vff-btn),
         .data-row :global(.vff-btn),
         .dialog-actions :global(.vff-btn) {
             width: 100%;

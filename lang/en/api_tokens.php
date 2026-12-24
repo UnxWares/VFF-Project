@@ -39,6 +39,8 @@ return [
     'scope_read' => 'Read',
     'scope_contribute' => 'Read and contribute',
     'blocked_suspended' => 'Your account is suspended: you cannot create tokens, and the API refuses your tokens until the suspension ends.',
+    'blocked_two_factor' => 'Your role requires two-factor authentication before creating an access token.',
+    'two_factor_link' => 'Turn on two-factor authentication',
     'blocked_max' => 'You have :max tokens, the maximum. Revoke one to create another.',
     'new_title' => 'Copy your token now',
     'new_text' => 'It will not be shown again. Keep it like a password: whoever holds it uses your limit.',
@@ -52,6 +54,7 @@ return [
         'name_required' => 'Give the token a name.',
         'name_max' => 'The token name can be at most :max characters.',
         'suspended' => 'Your account is suspended: you cannot create tokens.',
+        'two_factor_required' => 'Your role requires two-factor authentication before creating a token: turn it on in your profile.',
         'too_many' => 'You already have :max tokens, the maximum. Revoke one to create another.',
     ],
 

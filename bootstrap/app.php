@@ -14,11 +14,13 @@ use App\Http\Middleware\ApiLocale;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\EnsureAccountNotSuspended;
 use App\Http\Middleware\EnsureRealtimeEnabled;
+use App\Http\Middleware\EnsureTwoFactorSessionIsCurrent;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\MarkOfflineReadable;
 use App\Http\Middleware\RedirectMergedStationSlug;
 use App\Http\Middleware\RedirectRetiredLineSlug;
 use App\Http\Middleware\RequirePrivateBroadcastChannel;
+use App\Http\Middleware\RequireTwoFactor;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\SetLocale;
 use App\Http\Middleware\TrackLastSeen;
@@ -106,6 +108,9 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->web(append: [
             SetLocale::class,
+            // Session ouverte avant une activation ou une désactivation de la double authentification du
+            // compte (faite depuis un autre navigateur) : déconnectée.
+            EnsureTwoFactorSessionIsCurrent::class,
             HandleInertiaRequests::class,
             AddLinkHeadersForPreloadedAssets::class,
             // Dernière visite des membres connectés (délai d'inactivité de 3 ans).
@@ -135,10 +140,16 @@ return Application::configure(basePath: dirname(__DIR__))
             'not.suspended' => EnsureAccountNotSuspended::class,
             // Jeton personnel facultatif de l'API publique (REST, GraphQL, MCP), avant le limiteur.
             'api.token' => AuthenticateApiToken::class,
+            // Relire et administrer : double authentification active exigée des rôles de
+            // auth.two_factor.required_roles (aucun par défaut ; sinon renvoi vers son activation).
+            'two-factor' => RequireTwoFactor::class,
         ]);
         // Le jeton doit être lu avant l'authentification (auth:sanctum de /api/user : refus 403 d'un
         // compte suspendu plutôt qu'un 401 muet) et avant le limiteur, dont la limite dépend du compte.
         $middleware->prependToPriorityList(AuthenticatesRequests::class, AuthenticateApiToken::class);
+        // La double authentification se vérifie juste après l'authentification : avant la limite de débit et la
+        // liaison des modèles (un compte qui la doit est renvoyé vers son activation, jamais vers un 404).
+        $middleware->appendToPriorityList(AuthenticatesRequests::class, RequireTwoFactor::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // Envoi des erreurs à un outil auto-hébergé qui parle le protocole Sentry (GlitchTip, Bugsink),
