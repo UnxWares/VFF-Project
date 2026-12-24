@@ -143,6 +143,11 @@ for chemin in /.env /.git/config /index.php /apps/1/events /build/manifest.json;
     c="$(https -o /dev/null -w '%{http_code}' "https://$HOTE$chemin")"
     [[ "$c" == 404 || "$c" == 403 ]] && ok "$chemin : $c" || ko "$chemin : $c"
 done
+mjs="$(podman exec vff-nginx sh -c 'ls /app/public/build/assets/*.mjs 2>/dev/null | head -1')"
+if [[ -n "$mjs" ]]; then
+    t="$(https -o /dev/null -w '%{content_type}' "https://$HOTE/build/assets/${mjs##*/}")"
+    [[ "$t" == *javascript* ]] && ok "module .mjs servi en JavaScript ($t)" || ko "module .mjs servi en $t (worker de la carte refusé)"
+fi
 st="$(https "https://$HOTE/.well-known/security.txt")"
 grep -q '^Expires: ' <<<"$st" && grep -q '^Contact: mailto:' <<<"$st" && ok "security.txt (RFC 9116) : $(grep '^Expires' <<<"$st")" || ko "security.txt"
 echo | openssl s_client -connect 127.0.0.1:443 -servername "$HOTE" -tls1_1 >/dev/null 2>&1 && ko "TLS 1.1 accepté" || ok "TLS 1.1 refusé"

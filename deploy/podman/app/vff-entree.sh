@@ -15,6 +15,9 @@ done
 export APP_CONFIG_CACHE=/tmp/laravel/config.php
 export APP_ROUTES_CACHE=/tmp/laravel/routes-v7.php
 export APP_EVENTS_CACHE=/tmp/laravel/events.php
+# Schéma GraphQL compilé hors du code (en lecture seule) : sinon Lighthouse échoue à l'écrire et le recompile à chaque
+# requête GraphQL. Lu par config:cache ci-dessous.
+export LIGHTHOUSE_SCHEMA_CACHE_PATH=/tmp/laravel/lighthouse-schema.php
 mkdir -p /tmp/laravel
 
 # .env (secret vff_app_env) ; .env.production (secret vff_migrate_env) quand APP_ENV=production est posé, ce que
@@ -29,5 +32,6 @@ fi
 php /app/artisan config:cache --no-interaction >/dev/null
 php /app/artisan route:cache --no-interaction >/dev/null
 php /app/artisan event:cache --no-interaction >/dev/null
+php /app/artisan lighthouse:cache --no-interaction >/dev/null || echo "vff-entree : cache du schéma GraphQL non construit" >&2
 
 exec "$@"
