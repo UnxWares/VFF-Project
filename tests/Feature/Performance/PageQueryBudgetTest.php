@@ -247,6 +247,17 @@ class PageQueryBudgetTest extends TestCase
             ->pluck('indexname')->contains('line_segments_updated_at_index'));
     }
 
+    public function test_sheet_lookups_are_read_through_their_indexes(): void
+    {
+        // Autres noms d'une ligne portés par une autre fiche (lower(name) IN ...) et premières images d'une fiche dans
+        // l'ordre de la galerie : 6 à 8 ms et 13 ms à chaque fiche en production avant ces index (24/12/2026).
+        $indexes = collect(DB::select("SELECT indexname, indexdef FROM pg_indexes WHERE tablename IN ('lines', 'media')"))
+            ->pluck('indexdef', 'indexname');
+
+        $this->assertStringContainsString('(lower((name)::text))', (string) $indexes->get('lines_lower_name_index'));
+        $this->assertStringContainsString('(mediable_type, mediable_id, depicted_year, id)', (string) $indexes->get('media_mediable_gallery_order_index'));
+    }
+
     public function test_map_segment_counts_are_cached_until_the_segments_change(): void
     {
         $this->get('/maps')->assertOk();
