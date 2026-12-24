@@ -7,12 +7,11 @@ use App\Services\LinePhases;
 use App\Services\LineStations;
 use App\Services\LineStats;
 use App\Support\LineDataSignature;
-use Illuminate\Cache\Events\CacheHit;
+use Illuminate\Cache\ArrayStore;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Event;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Support\BuildsRailNetwork;
 use Tests\TestCase;
@@ -270,20 +269,22 @@ class LineSheetCacheTest extends TestCase
     public function test_the_phases_of_the_day_are_kept_without_reading_the_inputs_again(): void
     {
         $first = LinePhases::forLine($this->line->fresh(), '2026-11-21');
-        $hits = [];
-        Event::listen(CacheHit::class, function (CacheHit $event) use (&$hits): void {
-            $hits[] = $event->key;
-        });
-        $phases = fn (bool $ofTheDay): int => count(array_filter($hits,
-            fn (string $key): bool => str_starts_with($key, 'line-phases:') && str_contains($key, ':day:') === $ofTheDay));
+        $store = Cache::getStore();
+        $this->assertInstanceOf(ArrayStore::class, $store);
+        $keys = array_keys($store->all(false));
+        $ofTheDay = array_values(array_filter($keys, fn (string $key): bool => str_starts_with($key, 'line-phases:') && str_ends_with($key, ':2026-11-21')));
+        $inputs = array_values(array_filter($keys, fn (string $key): bool => str_starts_with($key, 'line-phases:') && ! str_contains($key, ':day:')));
+        $this->assertSame([1, 1], [count($ofTheDay), count($inputs)], 'lectures et résultat du jour gardés');
 
-        // Même jour : le résultat est relu, sans relire les lectures (630 Ko pour Paris - Marseille) ni refaire le calcul.
-        $this->assertSame($first, LinePhases::forLine($this->line->fresh(), '2026-11-21'));
-        $this->assertSame([1, 0], [$phases(true), $phases(false)]);
+        // Lectures retirées du cache : le même jour, le résultat gardé suffit (ni relecture des 630 Ko de lectures de
+        // Paris - Marseille, ni calcul).
+        Cache::forget($inputs[0]);
+        [$again, $sameDay] = $this->measure(fn () => LinePhases::forLine($this->line->fresh(), '2026-11-21'));
+        $this->assertSame($first, $again);
+        $this->assertSame(0, $this->hits($sameDay, 'CREATE TEMP TABLE tmp_line_portions'));
 
-        // Autre jour : calcul refait sur les lectures gardées.
-        $hits = [];
-        LinePhases::forLine($this->line->fresh(), '2026-11-22');
-        $this->assertSame([0, 1], [$phases(true), $phases(false)]);
+        // Autre jour : calcul refait, sur des lectures relues.
+        [, $otherDay] = $this->measure(fn () => LinePhases::forLine($this->line->fresh(), '2026-11-22'));
+        $this->assertSame(1, $this->hits($otherDay, 'CREATE TEMP TABLE tmp_line_portions'));
     }
 }
