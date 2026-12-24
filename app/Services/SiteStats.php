@@ -14,6 +14,13 @@ use Illuminate\Support\Facades\DB;
  * (GET /api/v1/stats, requête GraphQL `stats`). Le cache est versionné par l'empreinte des données : dès qu'un
  * import ou le moteur décennal écrit des lignes, des segments ou des gares, la clé change.
  *
+ * Empreinte (24/12/2026) : les versions des données de chaque ère de la carte (MapDataCache::eraVersions : tracés,
+ * recouvrements et nombre de tronçons de chaque ère, colonnes des lignes, gares et leur état à chaque ère) et le
+ * nombre et la dernière modification des séries de matériel. Avant, chaque visite de l'accueil comptait les 406 000
+ * tronçons de la base (150 ms en production, à chaque visite). Les versions des ères sont relues au plus une fois par
+ * minute sans faire attendre une page, et tout de suite à la fin d'un recalcul du moteur, d'une commande qui écrit
+ * le réseau ou d'une contribution appliquée (MapDataCache::refreshEraVersions).
+ *
  * Périmètres (alignés sur les libellés lang/{fr,en,de}/home.php) :
  *   - lines_count : lignes recensées (en service ET disparues) ;
  *   - stations_count : gares recensées ;
@@ -26,11 +33,12 @@ final class SiteStats
     /** Empreinte des données, calculée une seule fois par instance (counts() puis profile() dans la même réponse). */
     private ?string $fingerprint = null;
 
-    public function __construct(private readonly NetworkStats $network) {}
+    public function __construct(private readonly NetworkStats $network, private readonly MapDataCache $mapData) {}
 
     private function fingerprint(): string
     {
-        return $this->fingerprint ??= $this->network->dataFingerprint();
+        return $this->fingerprint ??= md5($this->mapData->dataVersion().'|'.json_encode(
+            DB::selectOne('SELECT COUNT(*) AS n, MAX(updated_at) AS t FROM materials'), JSON_THROW_ON_ERROR));
     }
 
     /** @return array{lines_count: int, stations_count: int, materials_count: int, eras_count: int, total_km: int} */

@@ -81,11 +81,18 @@ class PageQueryBudgetTest extends TestCase
     public static function pages(): array
     {
         return [
-            'accueil' => ['/', 10],
+            // 12 depuis le 24/12/2026 (storage/app/reports/agents/jour-2412/perf-pages.md) : à la première visite, les
+            // versions des données de chaque ère (deux lectures, MapDataCache::eraVersions) et celle du matériel remplacent
+            // le comptage des 406 000 tronçons, refait avant à chaque visite (150 ms en production) ; la visite suivante en
+            // fait 2 (voir HomeStatsVersionTest).
+            'accueil' => ['/', 12],
             // 5 : les versions des données de chaque ère (MapDataCache::eraVersions, 10/12/2026), deux lectures
             // gardées une minute puis relues après la réponse : la visite suivante en fait 2.
             'carte' => ['/maps', 5],
-            'annuaire des lignes' => ['/lines', 10],
+            // 12 depuis le 24/12/2026 : compteurs sans filtre gardés sous la version des données (LineDirectory::facets),
+            // lue à la première visite (versions des ères, départements et rattachements des gares) ; la visite suivante
+            // en fait 5 au lieu de 9 (test_lines_directory_counts_are_read_from_the_cache_on_the_next_visit).
+            'annuaire des lignes' => ['/lines', 12],
             'annuaire des gares' => ['/stations', 7],
             'matériel' => ['/materials', 4],
             'accidents' => ['/accidents', 5],
@@ -99,6 +106,16 @@ class PageQueryBudgetTest extends TestCase
         $queries = $this->queriesOf($url);
 
         $this->assertLessThanOrEqual($budget, count($queries), "{$url} : ".count($queries)." requêtes\n".implode("\n", $queries));
+    }
+
+    public function test_lines_directory_counts_are_read_from_the_cache_on_the_next_visit(): void
+    {
+        $this->queriesOf('/lines');
+        $warm = $this->queriesOf('/lines');
+
+        // Ère, page de lignes et son total, résumé des lignes de la page, version des départements et des rattachements.
+        $this->assertLessThanOrEqual(5, count($warm), count($warm)." requêtes à la seconde visite\n".implode("\n", $warm));
+        $this->assertSame([], array_values(array_filter($warm, fn (string $sql): bool => str_contains($sql, 'COUNT(DISTINCT'))));
     }
 
     public function test_line_sheet_stays_within_its_query_budget(): void
@@ -172,11 +189,12 @@ class PageQueryBudgetTest extends TestCase
     {
         [$queries, $props] = $this->deferredLoad('/lines/'.$this->line->slug, 'Lines/Show');
 
-        // Le haut de la fiche n'est pas reconstruit : ni calcul des phases, ni extrémités du tracé (en cache) ; les gares
-        // sont relues une fois, pour les détails de la liste (station_details : PK, commune, dates).
+        // Le haut de la fiche n'est pas reconstruit : ni calcul des phases, ni extrémités du tracé (en cache) ; les gares,
+        // reprises pour les détails de la liste (station_details : PK, commune, dates), sont lues dans le cache rempli par
+        // le premier affichage (LineStations::forLine, 24/12/2026 : 70 ms de moins sur Paris - Marseille).
         $this->assertSame([], array_values(array_filter($queries, fn (string $sql): bool => str_contains($sql, 'tmp_line_portions')
             || str_contains($sql, 'GROUP BY p HAVING count(*) <> 2'))));
-        $this->assertCount(1, array_filter($queries, fn (string $sql): bool => str_contains($sql, "provenance->>'closed_after' AS closed_after")));
+        $this->assertCount(0, array_filter($queries, fn (string $sql): bool => str_contains($sql, "provenance->>'closed_after' AS closed_after")));
         $this->assertSame([$this->origin->slug], array_column($props['station_details'], 'slug'));
         foreach (LineSheet::PAGE_KEYS as $key) {
             $this->assertArrayNotHasKey($key, $props, "{$key} : pas renvoyée par le chargement différé");
@@ -228,6 +246,17 @@ class PageQueryBudgetTest extends TestCase
     {
         $this->assertTrue(collect(DB::select("SELECT indexname FROM pg_indexes WHERE tablename = 'line_segments'"))
             ->pluck('indexname')->contains('line_segments_updated_at_index'));
+    }
+
+    public function test_sheet_lookups_are_read_through_their_indexes(): void
+    {
+        // Autres noms d'une ligne portés par une autre fiche (lower(name) IN ...) et premières images d'une fiche dans
+        // l'ordre de la galerie : 6 à 8 ms et 13 ms à chaque fiche en production avant ces index (24/12/2026).
+        $indexes = collect(DB::select("SELECT indexname, indexdef FROM pg_indexes WHERE tablename IN ('lines', 'media')"))
+            ->pluck('indexdef', 'indexname');
+
+        $this->assertStringContainsString('(lower((name)::text))', (string) $indexes->get('lines_lower_name_index'));
+        $this->assertStringContainsString('(mediable_type, mediable_id, depicted_year, id)', (string) $indexes->get('media_mediable_gallery_order_index'));
     }
 
     public function test_map_segment_counts_are_cached_until_the_segments_change(): void

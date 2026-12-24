@@ -3,9 +3,9 @@
 namespace App\Console\Commands;
 
 use App\Models\Era;
+use App\Services\MapDataCache;
 use App\Services\Traction\LineElectrificationAggregate;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Cache;
 
 /**
  * Recalcule `lines.electrified` et `lines.voltage_v` depuis les tronçons de l'ère courante
@@ -39,7 +39,7 @@ class AggregateLineElectrification extends Command
             }
         }
         if (! $dry) {
-            Cache::forget('home_stats');
+            app(MapDataCache::class)->refreshEraVersions();
         }
 
         return self::SUCCESS;

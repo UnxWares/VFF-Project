@@ -5,6 +5,8 @@
 #
 # Chaîne de chaque requête : CrowdSec (adresse bannie ? puis AppSec : patchs virtuels bloquants, règles OWASP CRS
 # hors bande), plafond de requêtes simultanées et de débit par adresse, en-têtes, puis nginx (127.0.0.1:8081).
+# Fichiers statiques et données de la carte en cache (routeurs vff-statique et vff-tuiles) : adresses bannies
+# refusées, sans passage par AppSec (middleware crowdsec-bannis, raisons au-dessus de lui).
 
 http:
   routers:
@@ -35,6 +37,29 @@ http:
       entryPoints: [websecure]
       priority: 90
       middlewares: [crowdsec, simultanees, limite-recherche, securite]
+      service: nginx
+      tls:
+        certResolver: @RESOLVEUR@
+
+    # Fichiers statiques et données en cache, en lecture seulement (GET, HEAD) : scripts et styles de Vite, icônes,
+    # dictionnaires de l'interface, archive du fond de carte et ses polices, vignettes de Commons relayées. Une page en
+    # demande des dizaines : chacune attendait la réponse d'AppSec (voir crowdsec-bannis). Même débit que le site.
+    vff-statique:
+      rule: "Host(`vff-project.org`) && (Method(`GET`) || Method(`HEAD`)) && (PathPrefix(`/build/assets/`) || PathPrefix(`/icons/`) || PathRegexp(`^/i18n/[a-z]{2}/[0-9a-f]+\\.json$`) || PathPrefix(`/basemap/`) || PathPrefix(`/media/commons/`))"
+      entryPoints: [websecure]
+      priority: 95
+      middlewares: [crowdsec-bannis, simultanees, limite-generale, securite]
+      service: nginx
+      tls:
+        certResolver: @RESOLVEUR@
+
+    # Tuiles des tracés (ère, comparaison de deux ères, toutes les ères) et gares d'une ère : réponses gardées en cache
+    # (MapDataCache), adresses aux seuls chiffres, mêmes chemins que le bloc des tuiles de nginx. Débit de l'API.
+    vff-tuiles:
+      rule: "Host(`vff-project.org`) && (Method(`GET`) || Method(`HEAD`)) && (PathRegexp(`^/api/v1/eras/(?:[0-9]{1,4}/(?:tiles|compare/[0-9]{1,4}/tiles)|stacked/tiles)/[0-9]{1,2}/[0-9]{1,7}/[0-9]{1,7}\\.mvt$`) || PathRegexp(`^/api/v1/eras/[0-9]{1,4}/stations\\.geojson$`))"
+      entryPoints: [websecure]
+      priority: 95
+      middlewares: [crowdsec-bannis, simultanees, limite-api, securite]
       service: nginx
       tls:
         certResolver: @RESOLVEUR@
@@ -105,6 +130,28 @@ http:
           # tout refuser tant qu'AppSec ne répond pas.
           crowdsecAppsecUnreachableBlock: false
           crowdsecAppsecBodyLimit: 12582912
+          httpTimeoutSeconds: 5
+          remediationStatusCode: 403
+
+    # Même bouncer, sans AppSec : les adresses bannies (décisions locales et liste communautaire) restent refusées, et
+    # le journal d'accès de Traefik reste lu par CrowdSec (balayages, robots), mais la requête n'est pas soumise au
+    # pare-feu applicatif. Réservé aux routeurs vff-statique et vff-tuiles : des fichiers servis tels quels par nginx
+    # ou des réponses en cache dont l'adresse est entièrement validée (chiffres, nom de fichier de Commons vérifié par
+    # CommonsImagePath), sans corps, sans cookie lu, sans formulaire. Les patchs virtuels d'AppSec visent des chemins
+    # applicatifs (pages, API, connexion, formulaires), qui gardent tous le middleware crowdsec. Gain : 10 à 15 ms de
+    # moins par fichier (premier octet à 14 ms par Traefik contre 1 ms à nginx, mesuré le 24/12/2026), et autant de
+    # travail en moins pour AppSec sur les 3 cœurs du serveur quand une page demande des dizaines de tuiles et d'images.
+    crowdsec-bannis:
+      plugin:
+        crowdsec:
+          enabled: true
+          logLevel: INFO
+          crowdsecMode: stream
+          updateIntervalSeconds: 30
+          crowdsecLapiScheme: http
+          crowdsecLapiHost: "127.0.0.1:8080"
+          crowdsecLapiKeyFile: /run/secrets/vff_traefik_lapi
+          crowdsecAppsecEnabled: false
           httpTimeoutSeconds: 5
           remediationStatusCode: 403
 

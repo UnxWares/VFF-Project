@@ -79,7 +79,7 @@ class DirectoryIndexTest extends TestCase
             ->where('overview.unknown', 2));
     }
 
-    public function test_overview_counts_states_in_one_query_like_the_unfiltered_facets(): void
+    public function test_overview_reads_the_unfiltered_facets_kept_in_cache(): void
     {
         $current = Era::factory()->current()->create(['year' => 2030]);
         $past = Era::factory()->create(['year' => 1930]);
@@ -91,14 +91,22 @@ class DirectoryIndexTest extends TestCase
         Line::factory()->create(['name' => 'Sans tracé']);
         $directory = app(LineDirectory::class);
 
-        DB::enableQueryLog();
         $overview = $directory->overview($current->id);
-        $this->assertCount(1, DB::getQueryLog());
-        DB::disableQueryLog();
 
         $this->assertSame(['total' => 4, 'open' => 1, 'closed' => 1, 'unknown' => 2], $overview);
         $this->assertSame(array_intersect_key($directory->facets([], $current->id), $overview), $overview);
         $this->assertSame(['total' => 4, 'open' => 1, 'closed' => 0, 'unknown' => 3], $directory->overview($past->id));
+
+        // Visite suivante (autre objet) : aperçu et compteurs sans filtre lus dans le cache, sans recompter les tronçons
+        // (110 à 160 ms de comptages en production à chaque visite de /lines avant le 24/12/2026).
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $again = app(LineDirectory::class);
+        $this->assertSame($overview, $again->overview($current->id));
+        $again->facets(['q' => '', 'network' => '', 'traffic' => '', 'status' => '', 'heritage' => false], $current->id);
+        $queries = array_column(DB::getQueryLog(), 'query');
+        DB::disableQueryLog();
+        $this->assertSame([], array_values(array_filter($queries, fn (string $sql): bool => str_contains($sql, 'line_segments'))), implode("\n", $queries));
 
         $this->get('/lines?q=ferm')->assertInertia(fn (Assert $page) => $page
             ->where('lines.total', 1)
