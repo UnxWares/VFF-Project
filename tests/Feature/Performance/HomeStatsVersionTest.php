@@ -9,6 +9,7 @@ use App\Models\Station;
 use App\Services\MapDataCache;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -69,7 +70,7 @@ class HomeStatsVersionTest extends TestCase
         app(MapDataCache::class)->refreshEraVersions();
 
         $this->get('/')->assertInertia(fn (Assert $page) => $page->where('stats.stations_count', 3)->where('stats.eras_count', 3)
-            ->where('profile', fn ($profile): bool => collect($profile)->firstWhere('year', 1970)['km'] === 17));
+            ->where('profile', fn (Collection $profile): bool => $profile->firstWhere('year', 1970)['km'] === 17));
     }
 
     public function test_a_new_material_series_is_counted_at_once(): void

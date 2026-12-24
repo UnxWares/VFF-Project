@@ -341,7 +341,7 @@ final class LineSheet
      * Gardées en cache tant que les tronçons de la ligne et les ères ne changent pas (LineDataSignature, déjà lue
      * par la fiche) : 50 à 100 ms pour Paris - Marseille, mesuré en production le 24/12/2026.
      *
-     * @return list<object>
+     * @return list<\stdClass>
      */
     private function eraRows(int $lineId): array
     {
@@ -375,7 +375,7 @@ final class LineSheet
             },
         );
 
-        return array_map(fn (array $r): object => (object) $r, $rows);
+        return array_map(fn (array $r): \stdClass => (object) $r, $rows);
     }
 
     /**

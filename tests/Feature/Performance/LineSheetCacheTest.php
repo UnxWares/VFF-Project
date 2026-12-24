@@ -176,9 +176,10 @@ class LineSheetCacheTest extends TestCase
 
         // Longueurs, extrémités, phases, longueurs par ère et départements lisaient chacun la signature des tronçons
         // (trois à quatre lectures de 20 ms sur Paris - Marseille) : une seule par page, première visite comme suivante.
-        $this->assertSame(1, $segmentSignatures($this->pageQueries($url)));
-        $this->assertSame(1, $segmentSignatures($this->pageQueries($url)));
-        $this->assertSame(0, $this->hits($this->pageQueries($url), 'COUNT(*) AS n, MAX(updated_at) AS t'), 'départements : même signature');
+        $first = $this->pageQueries($url);
+        $next = $this->pageQueries($url);
+        $this->assertSame([1, 1], [$segmentSignatures($first), $segmentSignatures($next)]);
+        $this->assertSame(0, $this->hits($next, 'COUNT(*) AS n, MAX(updated_at) AS t'), 'départements : même signature');
     }
 
     public function test_a_raw_write_between_two_visits_is_seen_by_the_second_one(): void
