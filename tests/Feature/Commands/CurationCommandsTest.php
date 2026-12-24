@@ -251,9 +251,10 @@ class CurationCommandsTest extends TestCase
 
     // ─── vff:flag-threatened ────────────────────────────────────────────
 
-    public function test_flag_threatened_stores_the_campaign_and_forgets_home_stats(): void
+    public function test_flag_threatened_stores_the_campaign_and_refreshes_the_data_versions(): void
     {
-        Cache::put('home_stats', ['stale' => true]);
+        // Versions des données (carte, chiffres de l'accueil) lues avant la commande : relues aussitôt après.
+        Cache::put('map-data:era-versions', ['stale' => true]);
 
         $this->artisan('vff:flag-threatened', ['code' => '100000', '--title' => 'Sauvons la ligne', '--message' => 'Écrivez au préfet.', '--url' => 'https://example.org/petition'])
             ->expectsOutputToContain('ligne menacée')
@@ -270,7 +271,7 @@ class CurationCommandsTest extends TestCase
             'cta_label' => 'Agir pour la ligne',
             'cta_url' => 'https://example.org/petition',
         ], json_decode($line->advocacy, true));
-        $this->assertNull(Cache::get('home_stats'));
+        $this->assertNotSame(['stale' => true], Cache::get('map-data:era-versions'));
     }
 
     public function test_reopening_campaign_has_default_texts_and_no_red_flag(): void

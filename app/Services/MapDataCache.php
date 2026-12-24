@@ -112,6 +112,20 @@ final class MapDataCache
         return $versions;
     }
 
+    /**
+     * Version de toutes les données que résument les versions des ères (tracés et recouvrements de chaque ère, colonnes
+     * des lignes lues par la carte, lignes classées LGV, gares et leur état à chaque ère), en une empreinte courte :
+     * clé des chiffres qui lisent tout le réseau sans recompter ses 406 000 tronçons à chaque visite (accueil,
+     * compteurs de l'annuaire des lignes). Relue comme eraVersions(), sans faire attendre une page.
+     */
+    public function dataVersion(): string
+    {
+        $versions = $this->eraVersions();
+        ksort($versions);
+
+        return substr(md5(json_encode($versions, JSON_THROW_ON_ERROR)), 0, 16);
+    }
+
     /** Relit tout de suite les versions des ères (réchauffage, fin de recalcul) et les renvoie. */
     public function refreshEraVersions(): array
     {

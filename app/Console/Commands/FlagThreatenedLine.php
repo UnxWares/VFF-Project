@@ -2,9 +2,9 @@
 
 namespace App\Console\Commands;
 
+use App\Services\MapDataCache;
 use App\Support\Advocacy;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -70,7 +70,7 @@ class FlagThreatenedLine extends Command
 
         if ($this->option('off')) {
             DB::table('lines')->where('id', $line->id)->update(['is_threatened' => false, 'advocacy' => null]);
-            Cache::forget('home_stats');
+            app(MapDataCache::class)->refreshEraVersions();
             $this->info("✓ {$line->name} : message de soutien retiré.");
 
             return self::SUCCESS;
@@ -110,7 +110,7 @@ class FlagThreatenedLine extends Command
             'is_threatened' => $kind === 'threatened',
             'advocacy' => json_encode($advocacy, JSON_UNESCAPED_UNICODE),
         ]);
-        Cache::forget('home_stats');
+        app(MapDataCache::class)->refreshEraVersions();
 
         $this->info("✓ {$line->name} ({$code}) : ".($kind === 'reopening' ? 'campagne de réouverture' : 'ligne menacée').'.');
         $this->line('  '.$advocacy['title']);

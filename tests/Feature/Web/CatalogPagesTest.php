@@ -4,6 +4,7 @@ namespace Tests\Feature\Web;
 
 use App\Models\Line;
 use App\Models\Media;
+use App\Services\MapDataCache;
 use App\Support\Advocacy;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -133,6 +134,9 @@ class CatalogPagesTest extends TestCase
 
         Line::factory()->create();
         DB::table('line_segments')->update(['updated_at' => now()->addMinute()]);
+        // Fin d'un recalcul du moteur, d'une commande qui écrit le réseau ou d'une contribution appliquée : les versions des
+        // données sont relues tout de suite (sinon au plus une fois par minute, MapDataCache::eraVersions).
+        app(MapDataCache::class)->refreshEraVersions();
 
         $this->get('/')->assertInertia(fn (Assert $page) => $page->where('stats.lines_count', 2));
     }

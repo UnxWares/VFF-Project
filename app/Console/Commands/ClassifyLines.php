@@ -4,8 +4,8 @@ namespace App\Console\Commands;
 
 use App\Models\Era;
 use App\Services\LineClassifier;
+use App\Services\MapDataCache;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Cache;
 
 /**
  * Classe le trafic (voyageurs/fret/mixte/unknown) de chaque ligne et segment
@@ -65,7 +65,7 @@ class ClassifyLines extends Command
         if ($dry) {
             $this->comment('  (dry-run : aucune écriture)');
         } else {
-            Cache::forget('home_stats');
+            app(MapDataCache::class)->refreshEraVersions();
         }
 
         return self::SUCCESS;

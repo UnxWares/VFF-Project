@@ -81,7 +81,11 @@ class PageQueryBudgetTest extends TestCase
     public static function pages(): array
     {
         return [
-            'accueil' => ['/', 10],
+            // 12 depuis le 24/12/2026 (storage/app/reports/agents/jour-2412/perf-pages.md) : à la première visite, les
+            // versions des données de chaque ère (deux lectures, MapDataCache::eraVersions) et celle du matériel remplacent
+            // le comptage des 406 000 tronçons, refait avant à chaque visite (150 ms en production) ; la visite suivante en
+            // fait 2 (voir HomeStatsVersionTest).
+            'accueil' => ['/', 12],
             // 5 : les versions des données de chaque ère (MapDataCache::eraVersions, 10/12/2026), deux lectures
             // gardées une minute puis relues après la réponse : la visite suivante en fait 2.
             'carte' => ['/maps', 5],
