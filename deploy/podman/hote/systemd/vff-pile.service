@@ -13,9 +13,10 @@ Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/srv/vff/code/deploy/podman
 # Démarre et arrête les conteneurs créés par deployer.sh, tels qu'ils ont été déployés : jamais de recréation au
-# démarrage (un compose.yaml modifié sans déploiement n'est pas appliqué en douce). Podman démarre d'abord les
-# conteneurs requis (PostgreSQL, Valkey) grâce aux dépendances posées à la création.
-ExecStart=/usr/bin/podman compose --env-file /etc/vff/pile.env -f /srv/vff/code/deploy/podman/compose.yaml start
+# démarrage (un compose.yaml modifié sans déploiement n'est pas appliqué en douce). demarrer-pile.sh les démarre un par
+# un dans l'ordre des dépendances, avec des reprises (au démarrage du 24/12/2026, `podman compose start`, qui lance
+# tout à la fois, a laissé le planificateur arrêté).
+ExecStart=/srv/vff/code/deploy/podman/bin/demarrer-pile.sh
 ExecStop=/usr/bin/podman compose --env-file /etc/vff/pile.env -f /srv/vff/code/deploy/podman/compose.yaml stop
 TimeoutStartSec=15min
 TimeoutStopSec=5min
