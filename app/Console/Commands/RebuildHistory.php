@@ -2,8 +2,8 @@
 
 namespace App\Console\Commands;
 
+use App\Services\MapDataCache;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Cache;
 use Symfony\Component\Process\Process;
 
 /**
@@ -162,7 +162,7 @@ class RebuildHistory extends Command
         }
 
         $this->call('db:seed', ['--class' => 'AdvocacySeeder', '--force' => true]);
-        Cache::forget('home_stats');
+        app(MapDataCache::class)->refreshEraVersions();
         $this->newLine();
         $this->info('✓ Carte historique reconstruite.');
 

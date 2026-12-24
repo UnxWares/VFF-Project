@@ -55,9 +55,12 @@ class SiteFiguresAndRouteApiTest extends TestCase
 
     public function test_the_data_fingerprint_is_computed_once_per_call_of_the_figures(): void
     {
+        // Empreinte depuis le 24/12/2026 : versions des ères de la carte (gardées en cache) et séries de matériel.
         $fingerprints = 0;
-        DB::listen(function (QueryExecuted $query) use (&$fingerprints): void {
-            $fingerprints += str_contains($query->sql, 'MAX(updated_at) FROM line_segments') ? 1 : 0;
+        $segmentCounts = 0;
+        DB::listen(function (QueryExecuted $query) use (&$fingerprints, &$segmentCounts): void {
+            $fingerprints += str_contains($query->sql, 'MAX(updated_at) AS t FROM materials') ? 1 : 0;
+            $segmentCounts += str_contains($query->sql, '(SELECT COUNT(*) FROM line_segments)') ? 1 : 0;
         });
 
         $this->getJson('/api/v1/stats')->assertOk();
@@ -65,6 +68,7 @@ class SiteFiguresAndRouteApiTest extends TestCase
 
         $this->graphQL('{ stats { lines_count profile { year } } }')->assertJsonMissingPath('errors');
         $this->assertSame(2, $fingerprints);
+        $this->assertSame(0, $segmentCounts, 'jamais le compte de tous les tronçons de la base');
     }
 
     public function test_graphql_stats_match_the_rest_figures(): void

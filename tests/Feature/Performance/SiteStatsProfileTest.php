@@ -50,8 +50,9 @@ class SiteStatsProfileTest extends TestCase
             ['year' => 1910, 'km' => 0, 'lines' => 0, 'current' => false],
             ['year' => 2030, 'km' => 8, 'lines' => 2, 'current' => true],
         ], $profile);
+        // Hors lecture des versions des données (dernière modification et nombre de tronçons de chaque ère, par index).
         $segments = array_values(array_filter($queries, fn (string $sql): bool => str_contains($sql, 'line_segments')
-            && ! str_contains($sql, 'MAX(updated_at)')));
+            && ! str_contains(strtolower($sql), 'updated_at)')));
         $this->assertCount(1, $segments, 'une lecture des tronçons');
         $this->assertMatchesRegularExpression('/COALESCE\(length_meters, ST_Length\(geom::geography\)\) AS m\s+FROM line_segments WHERE status IN \(\?, \?\) OFFSET 0\) seg\s+GROUP BY era_id/',
             $segments[0], 'la longueur de chaque tronçon est lue avant le regroupement, sans garder son tracé dans le tri');

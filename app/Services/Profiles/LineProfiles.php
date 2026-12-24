@@ -33,15 +33,22 @@ final readonly class LineProfiles
     /**
      * Pourquoi la ligne n'a pas de profil (section « Profil en long » de la fiche, erreur 404 de
      * l'API, outil MCP) : null quand elle en a un. Mêmes règles que LineProfileBuilder::compute(),
-     * en une requête et sans appeler l'IGN : `no_trace` (ni tracé de référence ni tronçon hors voies
+     * sans appeler l'IGN : `no_trace` (ni tracé de référence ni tronçon hors voies
      * de service), `outside_france` (aucun point du tracé, pris tous les 100 m comme le profil, dans
      * une commune française : ni la BD TOPO ni le RGE ALTI n'y donnent d'altitude), `not_computed`
      * (calcul possible, pas encore fait).
+     *
+     * Une ligne qui a son profil est reconnue d'abord, par une lecture indexée : la requête des raisons découpait sinon
+     * tout son tracé tous les 100 m et cherchait la commune de chaque point, pour rien (200 ms à chaque chargement de
+     * la fiche de Paris - Marseille en production le 24/12/2026).
      *
      * @return array{reason: 'no_trace'|'outside_france'|'not_computed'}|null
      */
     public function unavailable(Line $line): ?array
     {
+        if (DB::table('line_profiles')->where('line_id', $line->id)->exists()) {
+            return null;
+        }
         $row = DB::selectOne(
             <<<'SQL'
             WITH parts AS (
@@ -51,8 +58,7 @@ final readonly class LineProfiles
                 WHERE line_id = :b AND status <> 'service_track'
                   AND NOT EXISTS (SELECT 1 FROM line_reference_parts WHERE line_id = :c)
             )
-            SELECT EXISTS (SELECT 1 FROM line_profiles WHERE line_id = :d) AS has_profile,
-                   EXISTS (SELECT 1 FROM parts) AS has_trace,
+            SELECT EXISTS (SELECT 1 FROM parts) AS has_trace,
                    EXISTS (
                        SELECT 1 FROM parts p
                        CROSS JOIN LATERAL (
@@ -62,11 +68,10 @@ final readonly class LineProfiles
                        WHERE EXISTS (SELECT 1 FROM commune_contours c WHERE ST_Intersects(c.geom, s.pt))
                    ) AS in_france
             SQL,
-            ['a' => $line->id, 'b' => $line->id, 'c' => $line->id, 'd' => $line->id],
+            ['a' => $line->id, 'b' => $line->id, 'c' => $line->id],
         );
 
         return match (true) {
-            (bool) $row->has_profile => null,
             ! $row->has_trace => ['reason' => 'no_trace'],
             ! $row->in_france => ['reason' => 'outside_france'],
             default => ['reason' => 'not_computed'],

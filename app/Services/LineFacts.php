@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Services\Sncf\LineInfrastructure;
 use App\Support\FrenchDepartments;
+use App\Support\LineDataSignature;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -146,16 +147,19 @@ final class LineFacts
      * Départements traversés par la ligne entière (tous les tracés de toutes les ères), avec leur
      * région, du plus long parcours au plus court. Mis en cache (recalcul si les tronçons changent).
      *
+     * Clé : la signature des tronçons de la ligne (LineDataSignature), déjà lue par la fiche pour ses autres
+     * calculs (aucune lecture de plus), et qui suit aussi une écriture sans `updated_at` (le moteur en fait).
+     *
      * @return list<array{code: string, name: string, region: string, m: int}>
      */
     public static function departments(int $lineId): array
     {
-        $sig = DB::selectOne('SELECT COUNT(*) AS n, MAX(updated_at) AS t FROM line_segments WHERE line_id = ?', [$lineId]);
-        if (! $sig || (int) $sig->n === 0) {
+        $sig = LineDataSignature::segments($lineId);
+        if ($sig === LineDataSignature::FORMAT.':0') {
             return [];
         }
 
-        return Cache::remember("line-facts:departments:{$lineId}:{$sig->n}:{$sig->t}", now()->addDays(7), function () use ($lineId) {
+        return Cache::remember("line-facts:departments:{$lineId}:{$sig}", now()->addDays(7), function () use ($lineId) {
             $out = [];
             // Un contour de commune invalide (anneau qui se recoupe : 18 sur 35 014 à l'import) faisait
             // échouer ST_Intersection (GEOS TopologyException, erreur 500 sur la fiche de 750000) : il est

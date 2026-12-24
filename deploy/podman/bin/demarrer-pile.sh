@@ -42,4 +42,6 @@ done
 # Liste blanche du relais Commons : reconstruite tout de suite si le cache l'a perdue (photos en 503 sinon).
 podman exec vff-php php artisan vff:commons-allowlist --refresh > /dev/null 2>&1 \
     || echo "liste blanche du relais Commons non reconstruite (le planificateur s'en charge dans les 10 minutes)"
+# Pages les plus vues et tuiles des petits zooms demandées une à une, détaché (journalctl -t vff-prechauffage).
+setsid -f "$(dirname "$0")/prechauffer.sh" < /dev/null > /dev/null 2>&1 || echo "préchauffage non lancé"
 echo "pile démarrée"
