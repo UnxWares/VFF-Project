@@ -229,4 +229,39 @@ class LineSheetCacheTest extends TestCase
         DB::update('UPDATE line_events SET section_pk_start_m = 4200 WHERE id = ?', [$event]);
         $this->assertSame([$event => 4200], LineChronicle::pkHints($id));
     }
+
+    public function test_the_stations_of_a_line_are_cached_until_what_they_read_changes(): void
+    {
+        $stations = app(LineStations::class);
+        $read = fn (): array => $this->measure(fn () => $stations->forLine($this->line->id, $this->line->name));
+        $computed = fn (array $queries): int => $this->hits($queries, "provenance->>'closed_after' AS closed_after");
+        $origin = fn (array $result): array => (array) collect((array) $result['stations'])->firstWhere('slug', $this->origin->slug);
+
+        [$first, $q1] = $read();
+        [$second, $q2] = $read();
+        $this->assertSame($first, $second, 'même résultat lu dans le cache');
+        $this->assertSame([1, 0], [$computed($q1), $computed($q2)]);
+
+        DB::update("UPDATE stations SET name = 'Paris-Saint-Lazare (grandes lignes)' WHERE id = ?", [$this->origin->id]);
+        [$renamed, $q3] = $read();
+        $this->assertSame([1, 'Paris-Saint-Lazare (grandes lignes)'], [$computed($q3), $origin($renamed)['name']], 'gare renommée');
+
+        DB::update('UPDATE station_lines SET pk_m = 500 WHERE station_id = ? AND line_id = ?', [$this->origin->id, $this->line->id]);
+        [$moved] = $read();
+        $this->assertSame(500, $origin($moved)['pk_m'], 'rattachement modifié');
+
+        DB::table('station_eras')->insert(['station_id' => $this->origin->id, 'era_id' => $this->pastEra->id, 'status' => 'declassified',
+            'created_at' => now(), 'updated_at' => now()]);
+        [$declassified, $q4] = $read();
+        $this->assertSame([1, 'declassified'], [$computed($q4), $origin($declassified)['eras'][1960]['status']], 'état à une ère');
+
+        DB::delete('DELETE FROM line_stops WHERE line_id = ? AND station_id = ?', [$this->line->id, $this->origin->id]);
+        [$unstopped, $q5] = $read();
+        $this->assertSame([1, false], [$computed($q5), $origin($unstopped)['eras'][2030]['stop']], 'arrêt retiré');
+
+        // Fin de desserte comparée au jour : un autre jour, un autre calcul.
+        $this->travel(1)->days();
+        [, $q6] = $read();
+        $this->assertSame(1, $computed($q6), 'jour suivant');
+    }
 }

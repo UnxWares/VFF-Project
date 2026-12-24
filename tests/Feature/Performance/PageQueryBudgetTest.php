@@ -189,11 +189,12 @@ class PageQueryBudgetTest extends TestCase
     {
         [$queries, $props] = $this->deferredLoad('/lines/'.$this->line->slug, 'Lines/Show');
 
-        // Le haut de la fiche n'est pas reconstruit : ni calcul des phases, ni extrémités du tracé (en cache) ; les gares
-        // sont relues une fois, pour les détails de la liste (station_details : PK, commune, dates).
+        // Le haut de la fiche n'est pas reconstruit : ni calcul des phases, ni extrémités du tracé (en cache) ; les gares,
+        // reprises pour les détails de la liste (station_details : PK, commune, dates), sont lues dans le cache rempli par
+        // le premier affichage (LineStations::forLine, 24/12/2026 : 70 ms de moins sur Paris - Marseille).
         $this->assertSame([], array_values(array_filter($queries, fn (string $sql): bool => str_contains($sql, 'tmp_line_portions')
             || str_contains($sql, 'GROUP BY p HAVING count(*) <> 2'))));
-        $this->assertCount(1, array_filter($queries, fn (string $sql): bool => str_contains($sql, "provenance->>'closed_after' AS closed_after")));
+        $this->assertCount(0, array_filter($queries, fn (string $sql): bool => str_contains($sql, "provenance->>'closed_after' AS closed_after")));
         $this->assertSame([$this->origin->slug], array_column($props['station_details'], 'slug'));
         foreach (LineSheet::PAGE_KEYS as $key) {
             $this->assertArrayNotHasKey($key, $props, "{$key} : pas renvoyée par le chargement différé");

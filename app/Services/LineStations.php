@@ -55,6 +55,29 @@ final class LineStations
      */
     public function forLine(int $lineId, ?string $lineName = null): array
     {
+        // Gardées en cache tant que rien de ce qu'elles lisent ne change (LineDataSignature : gares, rattachements, états
+        // par ère, arrêts, événements, tronçons pour les terminus, la ligne, les ères) ; le jour entre dans la clé (fin de
+        // desserte comparée à la date du jour). 70 ms pour Paris - Marseille en production le 24/12/2026, à chaque fiche
+        // et à chaque chargement de la liste des gares ; la signature, en partie déjà lue par la fiche, en coûte 30.
+        $key = "line-stations:{$lineId}:".now()->toDateString().':'.md5((string) $lineName).':'
+            .LineDataSignature::of($lineId, ['segments', 'eras', 'line', 'events', 'station_lines', 'stations', 'station_eras', 'line_stops']);
+
+        /** @var array{eras: list<array{year: int, is_current: bool}>, stations: list<array<string, mixed>>, technical_points: list<array<string, mixed>>} $read */
+        $read = Cache::remember($key, self::CACHE_TTL, fn (): array => $this->read($lineId, $lineName));
+
+        return $read;
+    }
+
+    /** Durée de vie des gares gardées par forLine() (s) : le jour et la signature des données lues les invalident avant. */
+    public const CACHE_TTL = 86_400;
+
+    /**
+     * Lecture et calcul de forLine(), sans cache.
+     *
+     * @return array{eras: list<array{year: int, is_current: bool}>, stations: list<array<string, mixed>>, technical_points: list<array<string, mixed>>}
+     */
+    private function read(int $lineId, ?string $lineName): array
+    {
         $eras = DB::table('eras')->orderBy('year')->get(['id', 'year', 'is_current']);
         $dates = StationServiceDates::columns();
         $rows = DB::select(<<<SQL
