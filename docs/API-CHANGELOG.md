@@ -18,6 +18,15 @@ versionné (`tests/Fixtures/api-contract.json`) et échoue si un champ, un param
 - `GET /api/user` (jeton `auth:sanctum`) : aucun champ ajouté ni retiré ; les colonnes de la double authentification
   (secret chiffré, empreintes des codes de secours, dernier pas accepté) ne sont jamais sérialisées.
 
+### À vérifier dans votre client
+
+- GraphQL, refus `query_too_complex` (mise à jour de sécurité de graphql-php, avis GHSA-49ch-qr58-h58v et
+  GHSA-7xh5-44rv-4vr4) : le barème ne change pas, une requête acceptée garde exactement son coût et une opération refusée
+  jusqu'ici l'est encore. Mais le calcul s'arrête au premier champ dont les sous-champs dépassent déjà la limite :
+  `extensions.complexity` (et le nombre du message) vaut alors le coût de ces sous-champs, une borne basse du coût complet.
+  Exemple : trois niveaux de listes sous `materials(first: 100)` sont refusés avec 11 113 points au lieu de 1 111 301.
+  Dans un document à plusieurs opérations, seule l'opération exécutée (`operationName`) est comptée.
+
 ## 10/12/2026
 
 ### Ajouts

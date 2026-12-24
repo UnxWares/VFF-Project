@@ -13,3 +13,9 @@ allowBuilds:
 
 # minimumReleaseAge garde sa valeur par défaut de pnpm 11 et suivants : un paquet publié depuis moins
 # d'un jour n'est pas résolu (protection contre les versions piégées).
+
+# @magidoc/cli et @magidoc/rollup-plugin-gql-schema, jusqu'à leur dernière version (9.0.1), figent axios à 1.21.0, touché par
+# GHSA-26pv-57r2-4g6r (redirection par une URL absolue malgré allowAbsoluteUrls, corrigé en 1.22.0) : la version
+# corrigée leur est imposée. À retirer quand Magidoc publiera une version qui l'exige elle-même.
+overrides:
+  'axios@<1.22.0': ^1.22.0

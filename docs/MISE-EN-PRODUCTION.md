@@ -172,7 +172,9 @@ Le script copie `vff` dans une base temporaire `vff_prod_dump_tmp`, la nettoie, 
 (`--format=custom --compress=zstd:6`) et contrôle : nombre de lignes des tables clés identique à la source, tables
 vidées vides dans la copie ET dans le dump. Il ne supprime jamais la base temporaire : il affiche à la fin la
 commande `dropdb` à lancer à la main. Il refuse d'écraser un fichier ou de réutiliser une base temporaire existante.
-Vidées : `users`, `personal_access_tokens`, `password_reset_tokens`, `sessions`, `webhook_subscriptions` (le secret est
+Vidées : `users` (avec les colonnes de la double authentification : secret TOTP chiffré par l'`APP_KEY` du poste,
+empreintes des codes de secours), `two_factor_trusted_devices` (appareils de confiance des comptes du poste),
+`personal_access_tokens`, `password_reset_tokens`, `sessions`, `webhook_subscriptions` (le secret est
 chiffré par l'`APP_KEY` du poste, illisible avec la clé de production), `webhook_deliveries`, `notifications`,
 `contributions`, `contribution_approvals`, `error_reports` (courriel de contact), `audit_events`, `failed_jobs`, et la
 file et le cache s'ils sont en base. Gardées : tout le contenu encyclopédique, les audits de qualité, les crédits
