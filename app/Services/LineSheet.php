@@ -118,8 +118,11 @@ final class LineSheet
 
         $displayEra = collect($eraRows)->firstWhere('is_current', true) ?? collect($eraRows)->last();
         $latestEraId = $displayEra?->id;
+        // Lecture sans modèle : chaque identifiant lu par la relation devenait un modèle Eloquent (12 ms pour les 394
+        // tronçons de l'ère actuelle de Paris - Marseille, contre 2 ms ainsi).
         $latestSegmentIds = $latestEraId
-            ? $line->segments()->where('era_id', $latestEraId)->pluck('id')->all()
+            ? DB::table('line_segments')->where('line_id', $line->id)->where('era_id', $latestEraId)
+                ->pluck('id')->map(fn ($id): int => (int) $id)->all()
             : [];
 
         // Gares : TOUTES les gares de la ligne (toutes ères, même fermées ou sur une portion
