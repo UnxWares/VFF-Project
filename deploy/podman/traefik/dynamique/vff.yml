@@ -1,0 +1,178 @@
+# VFF, configuration DYNAMIQUE de Traefik (fournisseur fichier, relue à chaud). MODÈLE : deploy/podman/bin/deployer.sh
+# l'écrit dans /srv/vff/config/traefik/dynamique/vff.yml en remplaçant @RESOLVEUR@ par « le » (Let's Encrypt,
+# production) ou « le-essai » (environnement d'essai) ; Traefik relit le fichier sans redémarrer, donc le passage de
+# l'essai à la production se fait sans coupure.
+#
+# Chaîne de chaque requête : CrowdSec (adresse bannie ? puis AppSec : patchs virtuels bloquants, règles OWASP CRS
+# hors bande), plafond de requêtes simultanées et de débit par adresse, en-têtes, puis nginx (127.0.0.1:8081).
+
+http:
+  routers:
+    vff:
+      rule: "Host(`vff-project.org`)"
+      entryPoints: [websecure]
+      priority: 10
+      middlewares: [crowdsec, simultanees, limite-generale, securite]
+      service: nginx
+      tls:
+        certResolver: @RESOLVEUR@
+        domains:
+          - main: vff-project.org
+            sans: [www.vff-project.org]
+
+    # API REST, GraphQL, MCP : débit plus serré (Laravel ajoute ses propres limites : 300 requêtes par minute).
+    vff-api:
+      rule: "Host(`vff-project.org`) && (PathPrefix(`/api/`) || Path(`/graphql`) || PathPrefix(`/graphql/`) || PathPrefix(`/mcp`))"
+      entryPoints: [websecure]
+      priority: 80
+      middlewares: [crowdsec, simultanees, limite-api, securite]
+      service: nginx
+      tls:
+        certResolver: @RESOLVEUR@
+
+    vff-recherche:
+      rule: "Host(`vff-project.org`) && (Path(`/search`) || PathPrefix(`/api/v1/search`))"
+      entryPoints: [websecure]
+      priority: 90
+      middlewares: [crowdsec, simultanees, limite-recherche, securite]
+      service: nginx
+      tls:
+        certResolver: @RESOLVEUR@
+
+    # Connexion, inscription, mot de passe oublié : contre le bourrage d'identifiants (Laravel limite aussi).
+    vff-compte:
+      rule: "Host(`vff-project.org`) && (Path(`/login`) || Path(`/register`) || Path(`/forgot-password`) || PathPrefix(`/reset-password`))"
+      entryPoints: [websecure]
+      priority: 90
+      middlewares: [crowdsec, simultanees, limite-compte, securite]
+      service: nginx
+      tls:
+        certResolver: @RESOLVEUR@
+
+    # « Autour de moi » : la position (lat, lng) est dans la chaîne de requête ; elle n'entre dans AUCUN journal
+    # (politique de confidentialité, lang/*/privacy.php). AppSec la lit en mémoire seulement.
+    vff-autour:
+      rule: "Host(`vff-project.org`) && Path(`/api/v1/what-was-here`)"
+      entryPoints: [websecure]
+      priority: 100
+      middlewares: [crowdsec, simultanees, limite-api, securite]
+      service: nginx
+      observability:
+        accessLogs: false
+      tls:
+        certResolver: @RESOLVEUR@
+
+    # Sondes de supervision (Kener, chaque minute) : pas de journal, pas de limite de débit.
+    vff-sondes:
+      rule: "Host(`vff-project.org`) && (Path(`/up`) || Path(`/up/details`))"
+      entryPoints: [websecure]
+      priority: 100
+      middlewares: [crowdsec, securite]
+      service: nginx
+      observability:
+        accessLogs: false
+      tls:
+        certResolver: @RESOLVEUR@
+
+    www:
+      rule: "Host(`www.vff-project.org`)"
+      entryPoints: [websecure]
+      priority: 10
+      middlewares: [crowdsec, securite, www-vers-nu]
+      service: noop@internal
+      tls:
+        certResolver: @RESOLVEUR@
+
+  middlewares:
+    crowdsec:
+      plugin:
+        crowdsec:
+          enabled: true
+          logLevel: INFO
+          # Décisions (bannissements, liste communautaire) gardées en mémoire, relues toutes les 30 s.
+          crowdsecMode: stream
+          updateIntervalSeconds: 30
+          crowdsecLapiScheme: http
+          crowdsecLapiHost: "127.0.0.1:8080"
+          crowdsecLapiKeyFile: /run/secrets/vff_traefik_lapi
+          # Pare-feu applicatif : chaque requête (corps jusqu'à 12 Mo) est soumise à CrowdSec AppSec.
+          crowdsecAppsecEnabled: true
+          crowdsecAppsecScheme: http
+          crowdsecAppsecHost: "127.0.0.1:7422"
+          crowdsecAppsecFailureBlock: true
+          # AppSec injoignable (redémarrage, mise à jour de CrowdSec) : le site reste ouvert (les bannissements
+          # gardés en mémoire continuent de s'appliquer) ; une alerte d'unité en échec prévient. Mettre true pour
+          # tout refuser tant qu'AppSec ne répond pas.
+          crowdsecAppsecUnreachableBlock: false
+          crowdsecAppsecBodyLimit: 12582912
+          httpTimeoutSeconds: 5
+          remediationStatusCode: 403
+
+    simultanees:
+      inFlightReq:
+        amount: 64
+
+    limite-generale:
+      rateLimit:
+        average: 60
+        period: 1s
+        burst: 300
+
+    limite-api:
+      rateLimit:
+        average: 20
+        period: 1s
+        burst: 100
+
+    limite-recherche:
+      rateLimit:
+        average: 3
+        period: 1s
+        burst: 20
+
+    limite-compte:
+      rateLimit:
+        average: 10
+        period: 1m
+        burst: 10
+
+    # HSTS une seule fois pour toutes les réponses (Set : remplace celui de Laravel), sans version de serveur.
+    # Préchargement (preload) : décision de Baptiste, voir docs/MISE-EN-PRODUCTION-PODMAN.md avant de l'ajouter.
+    securite:
+      headers:
+        customResponseHeaders:
+          Strict-Transport-Security: "max-age=31536000; includeSubDomains"
+          Server: ""
+          X-Powered-By: ""
+
+    www-vers-nu:
+      redirectRegex:
+        regex: "^https?://www\\.vff-project\\.org/(.*)"
+        replacement: "https://vff-project.org/${1}"
+        permanent: true
+
+  services:
+    nginx:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://127.0.0.1:8081"
+
+tls:
+  options:
+    # « default » : s'applique aussi aux poignées de main sans nom connu, refusées (sniStrict) au lieu de recevoir le
+    # certificat par défaut de Traefik.
+    default:
+      minVersion: VersionTLS12
+      sniStrict: true
+      cipherSuites:
+        - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305
+        - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305
+      curvePreferences:
+        - X25519MLKEM768
+        - X25519
+        - CurveP256

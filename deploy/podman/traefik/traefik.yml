@@ -1,0 +1,105 @@
+# VFF, configuration STATIQUE de Traefik v3 (conteneur vff-traefik, réseau de l'hôte : seul processus exposé).
+# Fournisseur fichier seulement (aucun socket Podman), tableau de bord et API coupés, plugin CrowdSec local
+# (deploy/podman/traefik/plugins-local, épinglé et relu, jamais téléchargé au démarrage).
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+log:
+  level: WARN
+  format: json
+
+# Journal d'accès JSON pour CrowdSec (acquisition /var/log/vff/traefik/access.log), adresse complète du client,
+# gardé 14 jours (logrotate). Sans en-têtes (cookies, jetons) ; la chaîne de requête fait partie de RequestPath :
+# les routeurs « Autour de moi » et des sondes n'écrivent rien (observability.accessLogs: false).
+accessLog:
+  filePath: /var/log/traefik/access.log
+  format: json
+  bufferingSize: 0
+  fields:
+    defaultMode: keep
+    names:
+      ClientUsername: drop
+      StartLocal: drop
+    headers:
+      defaultMode: drop
+      names:
+        User-Agent: keep
+        Referer: drop
+
+api:
+  dashboard: false
+  insecure: false
+
+entryPoints:
+  web:
+    address: ":80"
+    http:
+      aliasHeadersStrategy: delete
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+    transport:
+      respondingTimeouts:
+        readTimeout: 30s
+        writeTimeout: 30s
+        idleTimeout: 60s
+  websecure:
+    address: ":443"
+    http:
+      maxHeaderBytes: 32768
+      # En-têtes dont le nom contient autre chose que lettres, chiffres et tirets (X_Forwarded_For...) : retirés. PHP
+      # et nginx les liraient comme l'en-tête qu'ils imitent (usurpation d'un en-tête posé par Traefik).
+      aliasHeadersStrategy: delete
+      # Caractères encodés refusés dans le chemin (%2F, %5C, %00, %3B, %3F, %23) : pas de lecture différente du chemin
+      # entre Traefik, AppSec, nginx et Laravel. %25 reste permis (noms de fichiers de Commons).
+      encodedCharacters:
+        allowEncodedSlash: false
+        allowEncodedBackSlash: false
+        allowEncodedNullCharacter: false
+        allowEncodedSemicolon: false
+        allowEncodedPercent: true
+        allowEncodedQuestionMark: false
+        allowEncodedHash: false
+    http3:
+      advertisedPort: 443
+    transport:
+      respondingTimeouts:
+        readTimeout: 60s
+        writeTimeout: 0s
+        idleTimeout: 90s
+    # Personne devant Traefik : aucun X-Forwarded-* reçu n'est cru, Traefik pose l'adresse réelle du client.
+    forwardedHeaders:
+      insecure: false
+
+providers:
+  file:
+    directory: /etc/traefik/dynamique
+    watch: true
+
+certificatesResolvers:
+  # Let's Encrypt, production.
+  le:
+    acme:
+      email: contact@vff-project.org
+      storage: /var/lib/traefik/acme.json
+      keyType: EC256
+      httpChallenge:
+        entryPoint: web
+  # Let's Encrypt, environnement d'essai (certificat non reconnu par les navigateurs, limites larges).
+  le-essai:
+    acme:
+      email: contact@vff-project.org
+      storage: /var/lib/traefik/acme-essai.json
+      caServer: https://acme-staging-v02.api.letsencrypt.org/directory
+      keyType: EC256
+      httpChallenge:
+        entryPoint: web
+
+experimental:
+  localPlugins:
+    crowdsec:
+      moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
