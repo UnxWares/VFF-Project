@@ -6,7 +6,7 @@
 # 2. Arrête le site (conteneurs ARRÊTÉS, jamais supprimés) et RENOMME la base actuelle (jamais supprimée) en
 #    vff_avant_chargement_<date> ; droits.sql recrée une base vide, propriété de vff_owner, avec ses extensions.
 # 3. Restaure le dump sous vff_owner SANS les objets du superutilisateur, qui existent déjà ou ne lui appartiennent pas :
-#    extensions et leurs commentaires, données de public.spatial_ref_sys et du schéma topology (tables de PostGIS).
+#    extensions et leurs commentaires, données de public.spatial_ref_sys, schémas tiger et topology de PostGIS et leurs données.
 # 4. Compte les lignes des tables clés et les compare au dump.
 # 5. Avec --fond : pose l'archive PMTiles et règle VFF_BASEMAP_ONLINE et VFF_BASEMAP_ARCHIVE dans /etc/vff/vff.env.
 # Ensuite, à lancer par l'administrateur : deployer.sh (droits, migrations restantes, redémarrage du site).
@@ -39,7 +39,7 @@ install -m 644 "$DUMP" /srv/vff/import/vff-production.dump
 
 etape "2. liste de restauration sans les objets du superutilisateur"
 podman exec vff-postgres pg_restore -l /import/vff-production.dump > /srv/vff/import/liste-complete.txt
-grep -vE '; [0-9]+ [0-9]+ (EXTENSION - |COMMENT - EXTENSION )|TABLE DATA public spatial_ref_sys |TABLE DATA topology |SEQUENCE SET topology ' \
+grep -vE '; [0-9]+ [0-9]+ (EXTENSION - |COMMENT - EXTENSION )|TABLE DATA public spatial_ref_sys | (SCHEMA|COMMENT) - (SCHEMA )?(tiger|tiger_data|topology) | (TABLE DATA|SEQUENCE SET) (tiger|tiger_data|topology) ' \
     /srv/vff/import/liste-complete.txt > /srv/vff/import/liste.txt
 chmod 644 /srv/vff/import/liste-complete.txt /srv/vff/import/liste.txt
 info "$(grep -c '^[0-9]' /srv/vff/import/liste-complete.txt) entrées, $(grep -c '^[0-9]' /srv/vff/import/liste.txt) restaurées ; écartées :"
