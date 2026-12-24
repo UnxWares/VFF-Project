@@ -88,6 +88,13 @@ configuration de Valkey sont des secrets Podman montés en fichiers lisibles par
   second WAF Coraza : mêmes règles, doublons de faux positifs. Le plugin est une copie relue et épinglée
   (`deploy/podman/traefik/plugins-local/`, v1.8.5, archive de la version : sha256
   `aad878b5a1ff9e2e6dd1258748b57479a50ba39b03558598ffff13d0a69829ad`), jamais téléchargé au démarrage.
+- **Fichiers statiques et données de la carte en cache sans AppSec** (24/12/2026) : les routeurs `vff-statique`
+  (`/build/assets/`, `/icons/`, `/i18n/`, `/basemap/`, `/media/commons/`) et `vff-tuiles` (tuiles des tracés, gares
+  d'une ère), en lecture seule (GET, HEAD), passent par le middleware `crowdsec-bannis` : adresses bannies refusées,
+  journal de Traefik toujours lu par CrowdSec, mais pas d'inspection AppSec. Une page en demande des dizaines, qui
+  attendaient chacune AppSec (premier octet à 14 ms par Traefik contre 1 ms à nginx). Ces adresses sont des fichiers
+  servis tels quels ou des réponses en cache dont l'adresse est entièrement validée, sans corps ni cookie lu ; les
+  patchs virtuels visent les chemins applicatifs (pages, API, GraphQL, formulaires, connexion), qui gardent AppSec.
 - **AppSec injoignable** (redémarrage ou mise à jour de CrowdSec) : le site reste ouvert, les bannissements gardés en
   mémoire par le plugin continuent de s'appliquer, et l'échec de l'unité déclenche une alerte. Pour tout refuser tant
   qu'AppSec ne répond pas : `crowdsecAppsecUnreachableBlock: true` dans `deploy/podman/traefik/dynamique/vff.yml`
@@ -195,7 +202,13 @@ sudo /srv/vff/code/deploy/podman/bin/deployer.sh --ref origin/main --acme produc
 4. démarre PostgreSQL et Valkey, applique `deploy/podman/postgres/droits.sql` ;
 5. sauvegarde contrôlée si la base contient déjà des données, puis migrations sous le rôle propriétaire ;
 6. recrée les conteneurs de l'application, contrôle `/up` par nginx et par Traefik ; en cas d'échec, revient tout seul
-   à l'image précédente.
+   à l'image précédente ;
+7. lance détaché `deploy/podman/bin/prechauffer.sh` (aussi après chaque démarrage du serveur, par `demarrer-pile.sh`) :
+   les pages les plus vues demandées une à une à nginx, puis les tuiles des petits zooms de l'ère actuelle si elles
+   manquent au cache ; résumé dans `journalctl -t vff-prechauffage`.
+
+PHP-FPM garde ses connexions à PostgreSQL d'une page à l'autre (`DB_PERSISTENT=true` dans le modèle du `.env`,
+`config/database.php`) : une connexion neuve et son catalogue à relire coûtaient 230 à 280 ms à une grande fiche de ligne.
 
 - Contrôle : `sudo /srv/vff/code/deploy/podman/bin/verifier.sh` (« bilan : 0 échec(s) »).
 - Retour arrière : `sudo /srv/vff/code/deploy/podman/bin/deployer.sh --retour` (version précédente, images gardées).

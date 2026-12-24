@@ -35,14 +35,17 @@ use App\Services\TrackLayout\VffTrackLayoutSource;
 use App\Support\ApiAuthDocumentation;
 use App\Support\ApiCodeSamples;
 use App\Support\DatabaseGuard;
+use App\Support\LineDataSignature;
 use App\Support\SourceRights;
 use Dedoc\Scramble\Scramble;
 use Dedoc\Scramble\Support\OperationExtensions\ParameterExtractor\FormRequestParametersExtractor;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Events\ConnectionEstablished;
+use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Paginator;
+use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
@@ -94,6 +97,19 @@ class AppServiceProvider extends ServiceProvider
                 && (! $this->app->runningInConsole() || config('database.web_jit_off_in_console'))) {
                 $event->connection->statement('SET jit = off');
             }
+        });
+
+        // Signatures des données d'une ligne (LineDataSignature) lues une fois par page : de la route trouvée à la
+        // réponse prête, pour les seules requêtes de lecture (GET, HEAD), qui ne modifient pas ce qu'elles lisent.
+        Event::listen(RouteMatched::class, function (RouteMatched $event): void {
+            if ($event->request->isMethodSafe()) {
+                LineDataSignature::remember();
+            } else {
+                LineDataSignature::forget();
+            }
+        });
+        Event::listen(RequestHandled::class, function (): void {
+            LineDataSignature::forget();
         });
 
         // Les paramètres de ces listes sont décrits à la main (attributs QueryParameter des contrôleurs : description,

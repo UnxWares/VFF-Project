@@ -76,6 +76,16 @@ return [
             'prefix_indexes' => true,
             'search_path' => 'public',
             'sslmode' => 'prefer',
+            // Connexion persistante (DB_PERSISTENT, activée en production par deploy/podman/app/app.env.modele) : chaque
+            // processus PHP-FPM garde sa connexion d'une requête à l'autre. Une connexion neuve coûtait 30 à 45 ms, et
+            // chaque table lue pour la première fois sur une connexion se planifie lentement (catalogue de PostgreSQL à
+            // relire) : 750 à 820 ms pour la fiche de Paris - Marseille, 520 à 560 ms sur une connexion déjà servie
+            // (mesures en production du 24/12/2026, storage/app/reports/agents/jour-2412/perf-pages.md). Une transaction
+            // laissée ouverte par une requête interrompue est annulée par PDO avant la requête suivante ; une connexion
+            // coupée (PostgreSQL redémarré) est rouverte par Laravel.
+            'options' => extension_loaded('pdo_pgsql') ? array_filter([
+                PDO::ATTR_PERSISTENT => (bool) env('DB_PERSISTENT', false),
+            ]) : [],
         ],
 
         'sqlsrv' => [

@@ -2,13 +2,17 @@
 
 namespace Tests\Feature\Performance;
 
+use App\Services\LineChronicle;
 use App\Services\LinePhases;
 use App\Services\LineStations;
 use App\Services\LineStats;
 use App\Support\LineDataSignature;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Support\BuildsRailNetwork;
 use Tests\TestCase;
 
@@ -105,7 +109,7 @@ class LineSheetCacheTest extends TestCase
         $this->assertSame(1, $this->hits($q1, 'CREATE TEMP TABLE tmp_line_portions'));
         $this->assertSame(0, $this->hits($q2, 'CREATE TEMP TABLE tmp_line_portions'), 'second appel : rien de recalculé');
 
-        // Le calcul du jour reste fait à chaque appel : seule la lecture en base est gardée.
+        // Le calcul dépend du jour : son résultat est gardé pour ce jour-là.
         Cache::flush();
         $this->assertSame(LinePhases::forLine($this->line->fresh(), '1990-01-01'), LinePhases::forLine($this->line->fresh(), '1990-01-01'));
 
@@ -146,5 +150,141 @@ class LineSheetCacheTest extends TestCase
         DB::update("UPDATE line_segments SET status = 'abandoned' WHERE line_id = ?", [$this->line->id]);
         [$third] = $this->measure(fn () => $stats->forEra($this->line->fresh(), $ids, $this->currentEra->id, 1));
         $this->assertSame(0.0, $third['active_length_km'], 'statut changé en SQL brut : relu');
+    }
+
+    /**
+     * Requêtes SQL d'une visite de page.
+     *
+     * @return list<string>
+     */
+    private function pageQueries(string $url): array
+    {
+        $queries = [];
+        DB::listen(function (QueryExecuted $query) use (&$queries): void {
+            $queries[] = $query->sql;
+        });
+        $this->get($url)->assertOk();
+        DB::flushQueryLog();
+
+        return $queries;
+    }
+
+    public function test_the_page_reads_the_segment_signature_once(): void
+    {
+        $url = '/lines/'.$this->line->slug;
+        $segmentSignatures = fn (array $queries): int => count(array_filter($queries,
+            fn (string $sql): bool => str_contains($sql, 'ctid::text') && str_contains($sql, 'FROM line_segments WHERE line_id = ?')));
+
+        // Longueurs, extrémités, phases, longueurs par ère et départements lisaient chacun la signature des tronçons
+        // (trois à quatre lectures de 20 ms sur Paris - Marseille) : une seule par page, première visite comme suivante.
+        $first = $this->pageQueries($url);
+        $next = $this->pageQueries($url);
+        $this->assertSame([1, 1], [$segmentSignatures($first), $segmentSignatures($next)]);
+        $this->assertSame(0, $this->hits($next, 'COUNT(*) AS n, MAX(updated_at) AS t'), 'départements : même signature');
+    }
+
+    public function test_a_raw_write_between_two_visits_is_seen_by_the_second_one(): void
+    {
+        $url = '/lines/'.$this->line->slug;
+        $this->get($url)->assertOk()->assertInertia(fn (Assert $page) => $page->where('line.current_state', 'open'));
+
+        // Mémoire des signatures effacée à la fin de la première réponse : la seconde relit la base.
+        DB::update("UPDATE line_segments SET status = 'abandoned' WHERE line_id = ? AND era_id = ?", [$this->line->id, $this->currentEra->id]);
+
+        $this->get($url)->assertOk()->assertInertia(fn (Assert $page) => $page->where('line.current_state', 'closed'));
+    }
+
+    public function test_era_lengths_of_the_sheet_are_cached_until_the_segments_change(): void
+    {
+        $url = '/lines/'.$this->line->slug;
+        $this->assertSame(1, $this->hits($this->pageQueries($url), 'AS heritage_all_km'));
+        $this->assertSame(0, $this->hits($this->pageQueries($url), 'AS heritage_all_km'), 'seconde visite : lues dans le cache');
+
+        DB::update('UPDATE line_segments SET length_meters = 30000 WHERE line_id = ? AND era_id = ?', [$this->line->id, $this->pastEra->id]);
+        $this->assertSame(1, $this->hits($this->pageQueries($url), 'AS heritage_all_km'), 'tronçon modifié : relues');
+    }
+
+    public function test_chronicle_positions_are_cached_until_events_or_stations_change(): void
+    {
+        $id = $this->line->id;
+        $event = (int) DB::table('line_events')->where('line_id', $id)->value('id');
+        // Portion sans PK, résolue sur le tracé près de Versailles : PK de la gare la plus proche.
+        DB::update("UPDATE line_events SET section_geom = ST_Multi(ST_GeomFromText('LINESTRING(2.14 48.81, 2.135 48.809)', 4326)) WHERE id = ?", [$event]);
+
+        [$first, $q1] = $this->measure(fn () => LineChronicle::pkHints($id));
+        [$second, $q2] = $this->measure(fn () => LineChronicle::pkHints($id));
+        $this->assertSame([$event => 17_000], $first);
+        $this->assertSame($first, $second);
+        $this->assertSame(1, $this->hits($q1, 'ST_PointOnSurface'));
+        $this->assertSame(0, $this->hits($q2, 'ST_PointOnSurface'), 'second appel : lu dans le cache');
+
+        // Gare rattachée à un autre PK : recalcul.
+        DB::update('UPDATE station_lines SET pk_m = 16500 WHERE station_id = ? AND line_id = ?', [$this->destination->id, $id]);
+        $this->assertSame([$event => 16_500], LineChronicle::pkHints($id));
+
+        // Gare déplacée près de l'autre bout : la plus proche change.
+        DB::update('UPDATE stations SET geom = ST_SetSRID(ST_MakePoint(2.33, 48.88), 4326) WHERE id = ?', [$this->destination->id]);
+        $this->assertSame([$event => 0], LineChronicle::pkHints($id));
+
+        // PK donné par la source de l'événement : il l'emporte.
+        DB::update('UPDATE line_events SET section_pk_start_m = 4200 WHERE id = ?', [$event]);
+        $this->assertSame([$event => 4200], LineChronicle::pkHints($id));
+    }
+
+    public function test_the_stations_of_a_line_are_cached_until_what_they_read_changes(): void
+    {
+        $stations = app(LineStations::class);
+        $read = fn (): array => $this->measure(fn () => $stations->forLine($this->line->id, $this->line->name));
+        $computed = fn (array $queries): int => $this->hits($queries, "provenance->>'closed_after' AS closed_after");
+        $origin = fn (array $result): array => (array) collect((array) $result['stations'])->firstWhere('slug', $this->origin->slug);
+
+        [$first, $q1] = $read();
+        [$second, $q2] = $read();
+        $this->assertSame($first, $second, 'même résultat lu dans le cache');
+        $this->assertSame([1, 0], [$computed($q1), $computed($q2)]);
+
+        DB::update("UPDATE stations SET name = 'Paris-Saint-Lazare (grandes lignes)' WHERE id = ?", [$this->origin->id]);
+        [$renamed, $q3] = $read();
+        $this->assertSame([1, 'Paris-Saint-Lazare (grandes lignes)'], [$computed($q3), $origin($renamed)['name']], 'gare renommée');
+
+        DB::update('UPDATE station_lines SET pk_m = 500 WHERE station_id = ? AND line_id = ?', [$this->origin->id, $this->line->id]);
+        [$moved] = $read();
+        $this->assertSame(500, $origin($moved)['pk_m'], 'rattachement modifié');
+
+        DB::table('station_eras')->insert(['station_id' => $this->origin->id, 'era_id' => $this->pastEra->id, 'status' => 'declassified',
+            'created_at' => now(), 'updated_at' => now()]);
+        [$declassified, $q4] = $read();
+        $this->assertSame([1, 'declassified'], [$computed($q4), $origin($declassified)['eras'][1960]['status']], 'état à une ère');
+
+        DB::delete('DELETE FROM line_stops WHERE line_id = ? AND station_id = ?', [$this->line->id, $this->origin->id]);
+        [$unstopped, $q5] = $read();
+        $this->assertSame([1, false], [$computed($q5), $origin($unstopped)['eras'][2030]['stop']], 'arrêt retiré');
+
+        // Fin de desserte comparée au jour : un autre jour, un autre calcul.
+        $this->travel(1)->days();
+        [, $q6] = $read();
+        $this->assertSame(1, $computed($q6), 'jour suivant');
+    }
+
+    public function test_the_phases_of_the_day_are_kept_without_reading_the_inputs_again(): void
+    {
+        $first = LinePhases::forLine($this->line->fresh(), '2026-11-21');
+        $store = Cache::getStore();
+        $this->assertInstanceOf(ArrayStore::class, $store);
+        $keys = array_keys($store->all(false));
+        $ofTheDay = array_values(array_filter($keys, fn (string $key): bool => str_starts_with($key, 'line-phases:') && str_ends_with($key, ':2026-11-21')));
+        $inputs = array_values(array_filter($keys, fn (string $key): bool => str_starts_with($key, 'line-phases:') && ! str_contains($key, ':day:')));
+        $this->assertSame([1, 1], [count($ofTheDay), count($inputs)], 'lectures et résultat du jour gardés');
+
+        // Lectures retirées du cache : le même jour, le résultat gardé suffit (ni relecture des 630 Ko de lectures de
+        // Paris - Marseille, ni calcul).
+        Cache::forget($inputs[0]);
+        [$again, $sameDay] = $this->measure(fn () => LinePhases::forLine($this->line->fresh(), '2026-11-21'));
+        $this->assertSame($first, $again);
+        $this->assertSame(0, $this->hits($sameDay, 'CREATE TEMP TABLE tmp_line_portions'));
+
+        // Autre jour : calcul refait, sur des lectures relues.
+        [, $otherDay] = $this->measure(fn () => LinePhases::forLine($this->line->fresh(), '2026-11-22'));
+        $this->assertSame(1, $this->hits($otherDay, 'CREATE TEMP TABLE tmp_line_portions'));
     }
 }

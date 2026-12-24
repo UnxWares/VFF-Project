@@ -10,6 +10,7 @@ use App\Models\Line;
 use App\Models\Material;
 use App\Models\User;
 use App\Services\AuditLog;
+use App\Services\MapDataCache;
 use App\Services\Notifications\ContributionNotifier;
 use App\Services\Reputation\ReputationCalculator;
 use App\Services\TraceContributionService;
@@ -185,6 +186,9 @@ final readonly class ContributionReview
                     'reviewed_at' => now(),
                 ];
                 $contribution->update($update + $this->publish($contribution));
+                // Données publiées : la carte et les chiffres de l'accueil relisent les versions des données tout de suite
+                // (MapDataCache::eraVersions, sinon relues au plus une fois par minute), après la validation de la transaction.
+                DB::afterCommit(fn () => app(MapDataCache::class)->refreshEraVersions());
                 $this->audit->record(AuditAction::ContributionApplied, $reviewer, $contribution, [
                     'type' => $contribution->type,
                     'approvals' => $count,
@@ -296,7 +300,8 @@ final readonly class ContributionReview
         // 3. Applique les changements aux segments affectés (liste blanche de colonnes)
         $allowed = array_intersect_key($changes, array_flip(ContributionSubmissions::SEGMENT_FIELDS));
         if (! empty($allowed)) {
-            DB::table('line_segments')->whereIn('id', $ids)->update($allowed);
+            // updated_at : les versions des données de la carte (MapDataCache) suivent la date de modification des tronçons.
+            DB::table('line_segments')->whereIn('id', $ids)->update($allowed + ['updated_at' => now()]);
         }
     }
 }

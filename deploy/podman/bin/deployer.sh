@@ -289,4 +289,10 @@ if podman exec vff-php php artisan vff:commons-allowlist --refresh >/dev/null 2>
 else
     avert "liste blanche du relais Commons non reconstruite (le planificateur s'en charge dans les 10 minutes)"
 fi
+# Nouveau conteneur PHP, code à recompiler : pages les plus vues et tuiles des petits zooms demandées une à une, détaché.
+if setsid -f "$PODMAN_DIR/bin/prechauffer.sh" </dev/null >/dev/null 2>&1; then
+    info "préchauffage lancé en arrière-plan (journalctl -t vff-prechauffage)"
+else
+    avert "préchauffage non lancé"
+fi
 etape "déployé : $VERSION. Contrôles complets : sudo $CODE/deploy/podman/bin/verifier.sh"

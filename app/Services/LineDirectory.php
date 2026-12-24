@@ -9,6 +9,7 @@ use App\Support\Search\SearchFields;
 use App\Support\Search\SearchQuery;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -36,6 +37,9 @@ final class LineDirectory
      * @var array<string, array{total: int, open: int, closed: int, unknown: int}>
      */
     private array $stateCounts = [];
+
+    /** Version des données des compteurs sans filtre, lue une fois par objet (dataVersion). */
+    private ?string $dataVersion = null;
 
     /**
      * Recherches sans correspondance mot pour mot (approximate).
@@ -163,10 +167,58 @@ final class LineDirectory
      * par trafic, avec une portion associative. Chaque facette est comptée sans son propre filtre,
      * pour garder visibles les autres choix.
      *
+     * Sans filtre (annuaire ouvert tel quel, toutes ses pages, et l'aperçu) : gardés en cache sous la version des
+     * données qu'ils lisent (dataVersion) ; 110 à 160 ms de comptages en production le 24/12/2026, à chaque visite.
+     *
      * @param  array<string, mixed>  $filters
      * @return array{total: int, open: int, closed: int, unknown: int, networks: array<string, int>, traffics: array<string, int>, heritage: int, departments: array<string, int>}
      */
     public function facets(array $filters, ?int $eraId): array
+    {
+        if ($eraId !== null && self::unfiltered($filters)) {
+            /** @var array{total: int, open: int, closed: int, unknown: int, networks: array<string, int>, traffics: array<string, int>, heritage: int, departments: array<string, int>} $facets */
+            $facets = Cache::remember("lines:facets:{$eraId}:".$this->dataVersion(), self::FACETS_TTL, fn (): array => $this->countFacets([], $eraId));
+
+            return $facets;
+        }
+
+        return $this->countFacets($filters, $eraId);
+    }
+
+    /** Durée de vie des compteurs de l'annuaire sans filtre (s) : la version des données les invalide avant. */
+    public const FACETS_TTL = 86_400;
+
+    /**
+     * Aucun filtre posé (valeurs vides, fausses ou absentes) ?
+     *
+     * @param  array<string, mixed>  $filters
+     */
+    private static function unfiltered(array $filters): bool
+    {
+        return array_filter($filters, fn (mixed $value): bool => $value !== null && $value !== '' && $value !== false && $value !== []) === [];
+    }
+
+    /**
+     * Version des données que lisent les compteurs sans filtre : celles de la carte (MapDataCache::dataVersion :
+     * tronçons de chaque ère, colonnes des lignes dont le réseau, gares), plus les départements cités par les lignes
+     * et les rattachements des gares, que la carte ne lit pas (une lecture de 10 ms en production). Mémorisée par
+     * objet (aperçu et compteurs dans la même réponse).
+     */
+    private function dataVersion(): string
+    {
+        return $this->dataVersion ??= app(MapDataCache::class)->dataVersion().'.'.substr(md5((string) DB::selectOne(<<<'SQL'
+            SELECT concat_ws('|',
+                (SELECT md5(string_agg(departements::text, ',' ORDER BY id)) FROM lines),
+                (SELECT max(updated_at) FROM station_lines),
+                (SELECT count(*) FROM station_lines)) AS v
+        SQL)?->v), 0, 12);
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters
+     * @return array{total: int, open: int, closed: int, unknown: int, networks: array<string, int>, traffics: array<string, int>, heritage: int, departments: array<string, int>}
+     */
+    private function countFacets(array $filters, ?int $eraId): array
     {
         $byNetwork = $this->apply(Line::query(), $filters, $eraId, ['network'])
             ->selectRaw("COALESCE(network, 'none') AS k, COUNT(*) AS n")
@@ -211,6 +263,12 @@ final class LineDirectory
      */
     public function overview(?int $eraId): array
     {
+        if ($eraId !== null) {
+            $facets = $this->facets([], $eraId);
+
+            return ['total' => $facets['total'], 'open' => $facets['open'], 'closed' => $facets['closed'], 'unknown' => $facets['unknown']];
+        }
+
         return $this->stateCounts(Line::query(), $eraId);
     }
 

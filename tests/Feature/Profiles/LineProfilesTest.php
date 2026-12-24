@@ -436,6 +436,24 @@ class LineProfilesTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page->where('profile.summary.max_altitude_m', 120)->where('profile_unavailable', null));
     }
 
+    public function test_a_line_with_its_profile_does_not_look_for_the_reasons_of_a_missing_one(): void
+    {
+        $this->fakeIgn();
+        $this->artisan('vff:compute-line-profiles', ['--line' => [$this->line->slug]])->assertSuccessful();
+        $line = $this->line->fresh();
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+
+        $this->assertNull(app(LineProfiles::class)->unavailable($line));
+
+        // Le tracé n'est plus découpé tous les 100 m pour chercher la commune de chaque point (200 ms à chaque chargement
+        // de la fiche de Paris - Marseille en production) : une lecture indexée du profil suffit.
+        $queries = array_column(DB::getQueryLog(), 'query');
+        DB::disableQueryLog();
+        $this->assertSame([], array_values(array_filter($queries, fn (string $sql): bool => str_contains($sql, 'ST_LineInterpolatePoints'))));
+        $this->assertCount(1, $queries);
+    }
+
     public function test_line_sheet_receives_the_profile_only_once_computed(): void
     {
         $this->fakeIgn();

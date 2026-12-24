@@ -3,11 +3,11 @@
 namespace App\Console\Commands;
 
 use App\Events\CurrentEraRefreshed;
+use App\Services\MapDataCache;
 use App\Services\NetworkChronology;
 use App\Services\NetworkFigures;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -134,7 +134,7 @@ class RefreshCurrentEra extends Command
             fclose($lock);
         }
 
-        Cache::forget('home_stats');
+        app(MapDataCache::class)->refreshEraVersions();
         // Chiffres du réseau (/network, /api/v1/stats/network) : la ligne de l'ère courante vient de changer.
         app(NetworkFigures::class)->refresh();
         // Chronologie (/chronology, /api/v1/chronology, et « Ce jour-là » qui la lit) : elle s'arrête au jour du calcul.

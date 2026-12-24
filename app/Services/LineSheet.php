@@ -11,8 +11,10 @@ use App\Services\Signalling\SignallingRanges;
 use App\Support\Advocacy;
 use App\Support\FrenchGrammar;
 use App\Support\Lgv;
+use App\Support\LineDataSignature;
 use App\Support\RedistributableDates;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -101,27 +103,7 @@ final class LineSheet
      */
     public function build(Line $line, bool $forPage = false): array
     {
-        // Trafic dominant d'une ère : un trafic connu passe avant « non renseigné », même plus court
-        // (Nice - Digne : « Trafic non renseigné » en tête d'une ligne desservie par des trains régionaux).
-        $eraRows = DB::select(
-            'SELECT e.id, e.year, e.is_current,
-                    SUM(CASE WHEN ls.status IN '.self::ACTIVE_STATUSES." THEN COALESCE(ls.length_meters, ST_Length(ls.geom::geography)) ELSE 0 END) / 1000.0 AS active_km,
-                    SUM(CASE WHEN ls.status IN ('abandoned','service_track','construction') THEN COALESCE(ls.length_meters, ST_Length(ls.geom::geography)) ELSE 0 END) / 1000.0 AS closed_km,
-                    SUM(CASE WHEN ls.status IN ('dismantled','razed') THEN COALESCE(ls.length_meters, ST_Length(ls.geom::geography)) ELSE 0 END) / 1000.0 AS gone_km,
-                    SUM(CASE WHEN ls.is_heritage AND ls.status IN ".self::ACTIVE_STATUSES.' THEN COALESCE(ls.length_meters, ST_Length(ls.geom::geography)) ELSE 0 END) / 1000.0 AS heritage_km,
-                    SUM(CASE WHEN ls.is_heritage THEN COALESCE(ls.length_meters, ST_Length(ls.geom::geography)) ELSE 0 END) / 1000.0 AS heritage_all_km,
-                    -- Trafic dominant hors portions associatives (sans trafic commercial renseigné).
-                    (SELECT x.traffic_type FROM line_segments x
-                      WHERE x.line_id = ls.line_id AND x.era_id = e.id AND x.status IN '.self::ACTIVE_STATUSES.'
-                        AND NOT COALESCE(x.is_heritage, false)
-                      GROUP BY x.traffic_type
-                      ORDER BY COALESCE(x.traffic_type, \'unknown\') = \'unknown\', SUM(COALESCE(x.length_meters, ST_Length(x.geom::geography))) DESC LIMIT 1) AS traffic
-             FROM line_segments ls JOIN eras e ON e.id = ls.era_id
-             WHERE ls.line_id = ?
-             GROUP BY e.id, e.year, e.is_current, ls.line_id
-             ORDER BY e.year',
-            [$line->id],
-        );
+        $eraRows = $this->eraRows((int) $line->id);
         $eraSummary = collect($eraRows)->map(fn ($r) => [
             'year' => (int) $r->year,
             'is_current' => (bool) $r->is_current,
@@ -136,8 +118,11 @@ final class LineSheet
 
         $displayEra = collect($eraRows)->firstWhere('is_current', true) ?? collect($eraRows)->last();
         $latestEraId = $displayEra?->id;
+        // Lecture sans modèle : chaque identifiant lu par la relation devenait un modèle Eloquent (12 ms pour les 394
+        // tronçons de l'ère actuelle de Paris - Marseille, contre 2 ms ainsi).
         $latestSegmentIds = $latestEraId
-            ? $line->segments()->where('era_id', $latestEraId)->pluck('id')->all()
+            ? DB::table('line_segments')->where('line_id', $line->id)->where('era_id', $latestEraId)
+                ->pluck('id')->map(fn ($id): int => (int) $id)->all()
             : [];
 
         // Gares : TOUTES les gares de la ligne (toutes ères, même fermées ou sur une portion
@@ -346,6 +331,54 @@ final class LineSheet
             'portions_count' => count($phases['portions']),
             'portions_version' => $phases['version'],
         ];
+    }
+
+    /** Durée de vie des longueurs par ère gardées par eraRows() (s) : la signature des tronçons les invalide avant. */
+    public const ERA_ROWS_CACHE_TTL = 86_400;
+
+    /**
+     * Longueurs de la ligne à chaque ère où elle a des tronçons (en service, fermés, déposés, associatifs) et
+     * trafic dominant, dans l'ordre des années. Une ligne par ère : id, year, is_current, active_km, closed_km,
+     * gone_km, heritage_km, heritage_all_km, traffic.
+     *
+     * Gardées en cache tant que les tronçons de la ligne et les ères ne changent pas (LineDataSignature, déjà lue
+     * par la fiche) : 50 à 100 ms pour Paris - Marseille, mesuré en production le 24/12/2026.
+     *
+     * @return list<\stdClass>
+     */
+    private function eraRows(int $lineId): array
+    {
+        $rows = Cache::remember(
+            "line-sheet:era-rows:{$lineId}:".LineDataSignature::of($lineId, ['segments', 'eras']),
+            self::ERA_ROWS_CACHE_TTL,
+            function () use ($lineId): array {
+                // Trafic dominant d'une ère : un trafic connu passe avant « non renseigné », même plus court
+                // (Nice - Digne : « Trafic non renseigné » en tête d'une ligne desservie par des trains régionaux).
+                $eraRows = DB::select(
+                    'SELECT e.id, e.year, e.is_current,
+                            SUM(CASE WHEN ls.status IN '.self::ACTIVE_STATUSES." THEN COALESCE(ls.length_meters, ST_Length(ls.geom::geography)) ELSE 0 END) / 1000.0 AS active_km,
+                            SUM(CASE WHEN ls.status IN ('abandoned','service_track','construction') THEN COALESCE(ls.length_meters, ST_Length(ls.geom::geography)) ELSE 0 END) / 1000.0 AS closed_km,
+                            SUM(CASE WHEN ls.status IN ('dismantled','razed') THEN COALESCE(ls.length_meters, ST_Length(ls.geom::geography)) ELSE 0 END) / 1000.0 AS gone_km,
+                            SUM(CASE WHEN ls.is_heritage AND ls.status IN ".self::ACTIVE_STATUSES.' THEN COALESCE(ls.length_meters, ST_Length(ls.geom::geography)) ELSE 0 END) / 1000.0 AS heritage_km,
+                            SUM(CASE WHEN ls.is_heritage THEN COALESCE(ls.length_meters, ST_Length(ls.geom::geography)) ELSE 0 END) / 1000.0 AS heritage_all_km,
+                            -- Trafic dominant hors portions associatives (sans trafic commercial renseigné).
+                            (SELECT x.traffic_type FROM line_segments x
+                              WHERE x.line_id = ls.line_id AND x.era_id = e.id AND x.status IN '.self::ACTIVE_STATUSES.'
+                                AND NOT COALESCE(x.is_heritage, false)
+                              GROUP BY x.traffic_type
+                              ORDER BY COALESCE(x.traffic_type, \'unknown\') = \'unknown\', SUM(COALESCE(x.length_meters, ST_Length(x.geom::geography))) DESC LIMIT 1) AS traffic
+                     FROM line_segments ls JOIN eras e ON e.id = ls.era_id
+                     WHERE ls.line_id = ?
+                     GROUP BY e.id, e.year, e.is_current, ls.line_id
+                     ORDER BY e.year',
+                    [$lineId],
+                );
+
+                return array_map(fn (object $r): array => (array) $r, $eraRows);
+            },
+        );
+
+        return array_map(fn (array $r): \stdClass => (object) $r, $rows);
     }
 
     /**
