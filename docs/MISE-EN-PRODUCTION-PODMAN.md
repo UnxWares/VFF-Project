@@ -197,6 +197,9 @@ sudo /srv/vff/code/deploy/podman/bin/deployer.sh --ref origin/main --acme produc
 6. recrée les conteneurs de l'application, contrôle `/up` par nginx et par Traefik ; en cas d'échec, revient tout seul
    à l'image précédente.
 
+PHP-FPM garde ses connexions à PostgreSQL d'une page à l'autre (`DB_PERSISTENT=true` dans le modèle du `.env`,
+`config/database.php`) : une connexion neuve et son catalogue à relire coûtaient 230 à 280 ms à une grande fiche de ligne.
+
 - Contrôle : `sudo /srv/vff/code/deploy/podman/bin/verifier.sh` (« bilan : 0 échec(s) »).
 - Retour arrière : `sudo /srv/vff/code/deploy/podman/bin/deployer.sh --retour` (version précédente, images gardées).
   Si une migration a changé le schéma : restaurer la sauvegarde faite juste avant (« Restaurer » plus bas), puis
