@@ -66,7 +66,9 @@ umask 077
 podman exec vff-postgres pg_dump -U postgres --format=custom --compress=0 --no-password vff \
     | zstd -q -3 -T2 --rsyncable -o "$PROVISOIRE"
 log "contrôle 1 : table des matières"
-zstd -q -dc -- "$PROVISOIRE" | podman exec -i vff-postgres pg_restore --list >/dev/null
+# pg_restore --list ne lit que la table des matières puis ferme le tube : zstd reçoit alors SIGPIPE (code 141) dès que
+# le dump dépasse le tampon du tube (ici 5 Go), ce qui n'est pas une erreur. Le code de pg_restore seul tranche.
+{ zstd -q -dc -- "$PROVISOIRE" || [[ $? == 141 ]]; } | podman exec -i vff-postgres pg_restore --list >/dev/null
 log "contrôle 2 : lecture complète"
 zstd -q -dc -- "$PROVISOIRE" | podman exec -i vff-postgres pg_restore --file=/dev/null
 log "contrôle 3 : empreintes et comptes de lignes"
