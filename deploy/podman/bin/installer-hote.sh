@@ -196,6 +196,7 @@ etape_dossiers() {
     dossier /srv/vff/donnees 0711 root:root
     dossier /srv/vff/donnees/postgres 0700 70:70
     dossier /srv/vff/donnees/valkey-file 0700 999:1000
+    dossier /srv/vff/donnees/valkey-cache 0700 999:1000
     dossier /srv/vff/donnees/storage 0750 82:82
     local d
     for d in app app/public app/data app/data/pmtiles app/cache app/cache/commons framework framework/cache \

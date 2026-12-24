@@ -39,4 +39,7 @@ for c in $(podman ps -a --filter label=io.podman.compose.project=vff --format '{
     [[ " ${ORDRE[*]} " == *" $c "* ]] || echo "hors liste (non démarré) : $c"
 done
 [[ "$echecs" == 0 ]] || { echo "$echecs conteneur(s) en échec"; exit 1; }
+# Liste blanche du relais Commons : reconstruite tout de suite si le cache l'a perdue (photos en 503 sinon).
+podman exec vff-php php artisan vff:commons-allowlist --refresh > /dev/null 2>&1 \
+    || echo "liste blanche du relais Commons non reconstruite (le planificateur s'en charge dans les 10 minutes)"
 echo "pile démarrée"

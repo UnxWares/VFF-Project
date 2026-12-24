@@ -132,6 +132,9 @@ services:
       - { source: vff_valkey_cache_conf, uid: "999", gid: "1000", mode: "0400" }
     tmpfs:
       - /tmp:rw,mode=1777,size=16m
+    volumes:
+      # Instantané du cache, relu au démarrage (valkey-cache.conf : save 900 1, dir /data).
+      - { type: bind, source: /srv/vff/donnees/valkey-cache, target: /data, bind: { selinux: idmap } }
     networks:
       donnees: { ipv4_address: 10.89.21.21 }
     logging:

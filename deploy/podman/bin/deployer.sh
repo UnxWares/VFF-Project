@@ -227,6 +227,14 @@ ecrire_traefik "$resolveur"
 # --- 4. données ----------------------------------------------------------------------------------------------------
 etape "4. PostgreSQL et Valkey"
 # Première installation : création ; sinon les conteneurs existent (recréés à l'étape 6) et sont seulement démarrés.
+# Instantané du cache Valkey sur disque (depuis le 24/12/2026) : dossier créé ici pour les serveurs déjà installés, et
+# conteneur recréé une fois s'il n'a pas encore son volume /data (sa configuration vient d'un secret lu à la création).
+install -d -m 700 -o 999 -g 1000 /srv/vff/donnees/valkey-cache
+if podman container exists vff-valkey-cache \
+    && ! podman inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' vff-valkey-cache | grep -qw /data; then
+    pile up -d --force-recreate --no-deps valkey-cache
+    info "vff-valkey-cache recréé avec son instantané sur disque"
+fi
 if ! podman container exists vff-postgres; then
     pile up -d postgres valkey-file valkey-cache
 else
@@ -274,4 +282,11 @@ if ! recreer_application || ! controle_site; then
     die "la version $VERSION ne répond pas (journalctl -t vff-php -t vff-nginx -t vff-traefik)"
 fi
 podman ps --filter name=vff- --format '   {{.Names}}  {{.Status}}'
+# Liste blanche du relais Commons reconstruite tout de suite : sans elle, les photos répondent 503 jusqu'au passage
+# suivant du planificateur (toutes les 10 minutes).
+if podman exec vff-php php artisan vff:commons-allowlist --refresh >/dev/null 2>&1; then
+    info "liste blanche du relais Commons reconstruite"
+else
+    avert "liste blanche du relais Commons non reconstruite (le planificateur s'en charge dans les 10 minutes)"
+fi
 etape "déployé : $VERSION. Contrôles complets : sudo $CODE/deploy/podman/bin/verifier.sh"
