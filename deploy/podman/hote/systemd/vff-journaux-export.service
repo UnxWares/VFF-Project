@@ -1,0 +1,9 @@
+# VFF : envoi des journaux hors du serveur (journald de la veille, chiffré par restic vers le dépôt de sauvegarde).
+# PRÉPARÉ, NON ACTIVÉ : il faut /etc/vff/sauvegarde.env (dépôt restic). deploy/podman/bin/exporter-journaux.sh.
+[Unit]
+Description=VFF - envoi des journaux de la veille hors du serveur
+
+[Service]
+Type=oneshot
+ExecStart=/srv/vff/code/deploy/podman/bin/exporter-journaux.sh
+Nice=10

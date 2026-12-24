@@ -3,6 +3,7 @@
 use App\Models\AuditEvent;
 use App\Models\DatabaseNotification;
 use App\Models\ErrorReport;
+use App\Models\TwoFactorTrustedDevice;
 use App\Support\Scheduling\SchedulerStatus;
 use Illuminate\Console\Scheduling\CallbackEvent;
 use Illuminate\Foundation\Inspiring;
@@ -99,6 +100,14 @@ Schedule::command('model:prune', ['--model' => [DatabaseNotification::class]])
 Schedule::command('model:prune', ['--model' => [ErrorReport::class]])
     ->name('vff:prune-error-reports')
     ->dailyAt('05:55')
+    ->timezone('Europe/Paris')
+    ->environments(['production']);
+
+// Appareils de confiance de la double authentification arrivés à échéance (30 jours au plus,
+// App\Models\TwoFactorTrustedDevice::prunable).
+Schedule::command('model:prune', ['--model' => [TwoFactorTrustedDevice::class]])
+    ->name('vff:prune-trusted-devices')
+    ->dailyAt('05:57')
     ->timezone('Europe/Paris')
     ->environments(['production']);
 

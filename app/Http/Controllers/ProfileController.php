@@ -45,6 +45,13 @@ class ProfileController extends Controller
             // Abonnements webhook (sans secret) et leurs dernières livraisons ; secret de l'abonnement
             // tout juste créé, montré une seule fois (donnée flash de WebhookSubscriptionController::store).
             'webhooks' => $webhooks->forProfile($user, $request->session()->get(WebhookSubscriptionController::FLASH)),
+            // Double authentification : état et lien vers sa page. `invite` : validateur ou administrateur
+            // qui ne l'a pas activée alors qu'elle ne lui est pas imposée, invité discrètement à le faire.
+            'two_factor' => [
+                'enabled' => $user->hasTwoFactorEnabled(),
+                'required' => $user->requiresTwoFactor(),
+                'invite' => $user->hasReviewerRole() && ! $user->requiresTwoFactor() && ! $user->hasTwoFactorEnabled(),
+            ],
         ]);
     }
 

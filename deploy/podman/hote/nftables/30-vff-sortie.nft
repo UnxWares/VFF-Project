@@ -1,0 +1,37 @@
+#!/usr/sbin/nft -f
+# VFF, filtrage en SORTIE des conteneurs : table à nous, recréée entière à chaque chargement.
+# Les conteneurs n'ont droit qu'à HTTPS (443) et à la soumission SMTP (465, 587), vers des adresses publiques
+# seulement (pas de réseau privé, de lien local ni de l'hébergeur : protection contre la falsification de requêtes
+# côté serveur). Le DNS des conteneurs passe par aardvark-dns sur l'hôte : aucun DNS ne traverse ce filtre.
+# Destinations réelles (relevé du code, docs/MISE-EN-PRODUCTION-PODMAN.md) : upload.wikimedia.org,
+# commons.wikimedia.org, www.wikidata.org, data.geopf.fr, webhooks des membres (443 seulement), relais SMTP.
+# Tout le reste est refusé, compté (compteur refus_sortie) et journalisé (préfixe « vff-sortie-refus »).
+# Les réseaux internes (vffdonnees0, vfffront0) n'ont pas de route vers l'extérieur ; vffweb0 (nginx) ne sort jamais.
+
+destroy table inet vff_sortie
+
+table inet vff_sortie {
+    set non_publiques4 {
+        type ipv4_addr
+        flags interval
+        elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,
+                     192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24,
+                     203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4 }
+    }
+
+    counter refus_sortie {
+    }
+
+    counter autorise_sortie {
+    }
+
+    chain transfert {
+        # Avant la table filtre (priorité plus petite) : un refus ici est définitif.
+        type filter hook forward priority filter - 10; policy accept;
+        iifname != "vff*" return
+        ct state established,related accept
+        iifname "vffsortie0" ip daddr != @non_publiques4 tcp dport { 443, 465, 587 } counter name autorise_sortie accept
+        limit rate 6/minute burst 10 packets log prefix "vff-sortie-refus " level warn
+        counter name refus_sortie drop
+    }
+}

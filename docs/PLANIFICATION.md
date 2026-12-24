@@ -65,6 +65,7 @@ la commande l'affiche et recommande `vff:rebuild-history --from=build-era-segmen
 | `vff:prune-audit-events`         | 5 h 45                | production       | journal d'audit, 12 mois                                                              |
 | `vff:prune-notifications`        | 5 h 50                | production       | notifications lues depuis plus de 12 mois                                             |
 | `vff:prune-error-reports`        | 5 h 55                | production       | signalements traités depuis plus de 12 mois                                           |
+| `vff:prune-trusted-devices`      | 5 h 57                | production       | appareils de confiance de la double authentification arrivés à échéance (30 jours)    |
 | `vff:commons-cache-prune`        | chaque heure, minute 20 | production, relais activé | cache disque des vignettes de Commons                                   |
 | `vff:commons-allowlist`          | toutes les dix minutes | production, relais activé | liste des fichiers de Commons cités, seuls servis par le relais        |
 

@@ -83,13 +83,15 @@ final readonly class AccountDeletion
             );
 
             // Entrées du journal d'audit qui désignent ce compte (suspension, levée, profil partenaire
-            // de l'API) : l'identifiant en est retiré, l'entrée garde son action et sa date.
+            // de l'API, double authentification retirée par l'équipe) : l'identifiant en est retiré,
+            // l'entrée garde son action et sa date.
             DB::update(
                 "UPDATE audit_events SET context = context - 'account_id'
-                 WHERE action IN (?, ?, ?, ?) AND context->>'account_id' = ?",
+                 WHERE action IN (?, ?, ?, ?, ?) AND context->>'account_id' = ?",
                 [
                     AuditAction::AccountSuspended->value, AuditAction::AccountSuspensionLifted->value,
                     AuditAction::ApiPartnerGranted->value, AuditAction::ApiPartnerRevoked->value,
+                    AuditAction::TwoFactorReset->value,
                     (string) $user->id,
                 ],
             );

@@ -1,0 +1,45 @@
+## VFF : règles d'audit (auditd), chargées par augenrules depuis /etc/audit/rules.d/. Recherche :
+##   ausearch -k <clé> -i      ;  résumé : aureport --summary -i
+-b 8192
+-f 1
+## Élévation de privilèges
+-a always,exit -F arch=b64 -F path=/etc/sudoers -F perm=wa -k sudo
+-a always,exit -F arch=b64 -F dir=/etc/sudoers.d -F perm=wa -k sudo
+-a always,exit -F arch=b64 -F path=/usr/bin/sudo -F perm=x -k sudo_exec
+-a always,exit -F arch=b64 -F path=/usr/bin/su -F perm=x -k su_exec
+-a always,exit -F arch=b64 -S execve -F euid=0 -F auid>=1000 -F auid!=unset -k commande_root
+## SSH (configuration et clés)
+-a always,exit -F arch=b64 -F path=/etc/ssh/sshd_config -F perm=wa -k ssh
+-a always,exit -F arch=b64 -F dir=/etc/ssh/sshd_config.d -F perm=wa -k ssh
+-a always,exit -F arch=b64 -F dir=/home/debian/.ssh -F perm=wa -k ssh_cles
+-a always,exit -F arch=b64 -F dir=/root/.ssh -F perm=wa -k ssh_cles
+## Comptes
+-a always,exit -F arch=b64 -F path=/etc/passwd -F perm=wa -k comptes
+-a always,exit -F arch=b64 -F path=/etc/group -F perm=wa -k comptes
+-a always,exit -F arch=b64 -F path=/etc/shadow -F perm=wa -k comptes
+-a always,exit -F arch=b64 -F path=/etc/gshadow -F perm=wa -k comptes
+-a always,exit -F arch=b64 -F path=/etc/subuid -F perm=wa -k comptes
+-a always,exit -F arch=b64 -F path=/etc/subgid -F perm=wa -k comptes
+## Configuration sensible
+-a always,exit -F arch=b64 -F path=/etc/nftables.conf -F perm=wa -k parefeu
+-a always,exit -F arch=b64 -F dir=/etc/nftables.d -F perm=wa -k parefeu
+-a always,exit -F arch=b64 -F dir=/etc/vff -F perm=wa -k vff_config
+-a always,exit -F arch=b64 -F dir=/etc/crowdsec -F perm=wa -k crowdsec
+-a always,exit -F arch=b64 -F dir=/etc/containers -F perm=wa -k podman
+-a always,exit -F arch=b64 -F dir=/etc/systemd/system -F perm=wa -k systemd
+-a always,exit -F arch=b64 -F dir=/etc/sysctl.d -F perm=wa -k noyau
+-a always,exit -F arch=b64 -F dir=/etc/modprobe.d -F perm=wa -k noyau
+-a always,exit -F arch=b64 -F dir=/etc/pam.d -F perm=wa -k pam
+-a always,exit -F arch=b64 -F dir=/etc/audit -F perm=wa -k audit
+-a always,exit -F arch=b64 -F dir=/etc/apt -F perm=wa -k apt
+-a always,exit -F arch=b64 -F dir=/etc/cron.d -F perm=wa -k cron
+## Binaires du système (toute écriture : mise à jour attendue de apt, ou intrusion)
+-a always,exit -F arch=b64 -F dir=/usr/bin -F perm=wa -k binaires
+-a always,exit -F arch=b64 -F dir=/usr/sbin -F perm=wa -k binaires
+-a always,exit -F arch=b64 -F dir=/usr/local/bin -F perm=wa -k binaires
+-a always,exit -F arch=b64 -F dir=/usr/local/sbin -F perm=wa -k binaires
+-a always,exit -F arch=b64 -F dir=/usr/lib/systemd/system -F perm=wa -k binaires
+## Modules du noyau
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules
+## Heure
+-a always,exit -F arch=b64 -S adjtimex,settimeofday,clock_settime -k heure

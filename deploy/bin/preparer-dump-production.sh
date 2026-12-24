@@ -10,7 +10,12 @@
 # lancer à la main (`dropdb`) quand tu n'en as plus besoin. Si elle existe déjà, le script s'arrête.
 #
 # Ce qui est vidé (TRUNCATE ... RESTART IDENTITY dans la copie), pourquoi, et ce qui est gardé :
-#   users                    VIDÉE  adresses de courriel, mots de passe hachés, jetons de session « se souvenir de moi »
+#   users                    VIDÉE  adresses de courriel, mots de passe hachés, jetons de session « se souvenir de moi »,
+#                                   double authentification (secret TOTP chiffré par l'APP_KEY du poste, empreintes des
+#                                   codes de secours, dernier pas accepté) : colonnes two_factor_* vidées avec la table
+#   two_factor_trusted_devices VIDÉE appareils de confiance de la double authentification (empreinte du jeton du cookie,
+#                                   échéance) des comptes du poste, dépend de users ; les tentatives refusées sont comptées
+#                                   dans le cache (Valkey), pas en base
 #   personal_access_tokens   VIDÉE  jetons d'API (hachés) des comptes du poste
 #   password_reset_tokens    VIDÉE  adresses de courriel et jetons de réinitialisation
 #   sessions                 VIDÉE  (si la table existe : le pilote de session de production est Valkey)
@@ -28,7 +33,8 @@
 #   `migrations`. Les colonnes `author` et `authors` de media, accident_images, bibliography_entries... sont les
 #   crédits de tiers (auteurs des photos et des livres), exigés par les licences : gardées.
 #   Aucune table gardée n'a de colonne qui désigne un compte du poste (clé étrangère vers users : seules
-#   contributions, contribution_approvals, error_reports, audit_events, users et webhook_subscriptions, toutes vidées).
+#   contributions, contribution_approvals, error_reports, audit_events, users, webhook_subscriptions et
+#   two_factor_trusted_devices, toutes vidées).
 #
 # Variables : VFF_PG_EXEC (défaut « podman exec -i vff-db »), PGUSER (vff), SOURCE_DB (vff), TEMP_DB (nom littéral,
 # défaut vff_prod_dump_tmp ; doit finir par _tmp ou _test et ne peut pas être la source).
@@ -56,7 +62,8 @@ psql_() { "${PGX[@]}" psql -U "$PGUSER" -v ON_ERROR_STOP=1 -X -At "$@"; }
 
 # Tables vidées (liste fermée). Celles qui n'existent pas (file, cache, sessions en base) sont ignorées.
 VIDEES=(users personal_access_tokens password_reset_tokens sessions webhook_subscriptions webhook_deliveries notifications
-    contributions contribution_approvals error_reports audit_events failed_jobs jobs job_batches cache cache_locks)
+    contributions contribution_approvals error_reports audit_events two_factor_trusted_devices failed_jobs jobs job_batches
+    cache cache_locks)
 # Tables clés dont le nombre de lignes doit rester identique entre la source et le dump.
 CLES=(lines stations line_segments line_geometries line_events eras station_eras line_stops media sncf_gares
     segment_audits station_audits migrations)

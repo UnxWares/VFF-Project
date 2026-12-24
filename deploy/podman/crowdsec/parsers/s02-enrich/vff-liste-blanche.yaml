@@ -1,0 +1,12 @@
+# VFF : adresses d'administration, jamais bannies sur la foi des journaux (SSH, Traefik). La liste
+# centralisée « vff-admin » (cscli allowlists) couvre en plus AppSec et la liste communautaire.
+# Poste de Baptiste : IPv6 2a01:cb05:959:1b00::/64 ; IPv4 relevée le 24/12/2026 (adresse de box, peut changer :
+# mettre à jour ici et dans la liste centralisée, docs/MISE-EN-PRODUCTION-PODMAN.md).
+name: vff/liste-blanche
+description: "Adresses d'administration de VFF"
+whitelist:
+  reason: "administration de VFF"
+  ip:
+    - "90.58.127.30"
+  cidr:
+    - "2a01:cb05:959:1b00::/64"

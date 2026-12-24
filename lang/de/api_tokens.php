@@ -39,6 +39,8 @@ return [
     'scope_read' => 'Lesen',
     'scope_contribute' => 'Lesen und Beiträge',
     'blocked_suspended' => 'Ihr Konto ist gesperrt: Sie können kein Token erstellen, und die API lehnt Ihre Token bis zum Ende der Sperre ab.',
+    'blocked_two_factor' => 'Ihre Rolle verlangt die Zwei-Faktor-Authentifizierung, bevor Sie ein Zugangstoken erstellen.',
+    'two_factor_link' => 'Zwei-Faktor-Authentifizierung aktivieren',
     'blocked_max' => 'Sie haben :max Token, die Höchstzahl. Widerrufen Sie eines, um ein neues zu erstellen.',
     'new_title' => 'Kopieren Sie Ihr Token jetzt',
     'new_text' => 'Es wird nicht noch einmal angezeigt. Bewahren Sie es wie ein Passwort auf: Wer es besitzt, verbraucht Ihr Limit.',
@@ -52,6 +54,7 @@ return [
         'name_required' => 'Geben Sie dem Token einen Namen.',
         'name_max' => 'Der Name des Tokens darf höchstens :max Zeichen lang sein.',
         'suspended' => 'Ihr Konto ist gesperrt: Sie können kein Token erstellen.',
+        'two_factor_required' => 'Ihre Rolle verlangt die Zwei-Faktor-Authentifizierung, bevor Sie ein Token erstellen: Aktivieren Sie sie in Ihrem Profil.',
         'too_many' => 'Sie haben bereits :max Token, die Höchstzahl. Widerrufen Sie eines, um ein neues zu erstellen.',
     ],
 

@@ -78,13 +78,24 @@ class QueryLimitsTest extends TestCase
         ]))->assertGraphQLErrorFree();
     }
 
-    /** @return array<string, array{string, int}> */
+    /**
+     * Requêtes abusives et coût que donne leur refus.
+     *
+     * Depuis graphql-php 15.43.2 (avis GHSA-49ch-qr58-h58v), le calcul n'appelle plus le barème d'un champ dont les
+     * sous-champs dépassent déjà la limite : il remonte le coût de ces sous-champs, qui suffit à refuser la requête. Le
+     * nombre du refus est alors une borne basse du coût complet : pour les listes multipliées, 11 113 (le coût de `edges`,
+     * séries → lignes → séries → lignes → séries) au lieu de 1 + 100 × 11 113 = 1 111 301 avant la mise à jour du
+     * 24/12/2026. Le barème lui-même ne change pas : une requête acceptée garde exactement son coût, et le coût d'une
+     * requête qui ne dépasse la limite qu'au dernier niveau reste exact (tests des listes imbriquées ci-dessous).
+     *
+     * @return array<string, array{string, int}>
+     */
     public static function abusiveQueries(): array
     {
         return [
             '100 fiches de ligne' => ['{ lines(first: 100) { data { sheet(geometry: true) { names { name } } } } }', 25301],
             '100 audits et profils (revue de nuit du 21/11)' => ['{ lines(first: 100) { data { audit { segments { evidence } } profile { samples { pk_m altitude_m } } } } }', 57301],
-            'listes multipliées (séries, lignes, séries…)' => ['{ materials(first: 100) { edges { node { lines { materials { lines { materials { name } } } } } } } }', 1111301],
+            'listes multipliées (séries, lignes, séries…)' => ['{ materials(first: 100) { edges { node { lines { materials { lines { materials { name } } } } } } } }', 11113],
             'tracés de 100 lignes, toutes ères' => ['{ lines(first: 100) { data { segments { geojson } } } }', 10201],
         ];
     }
@@ -102,6 +113,77 @@ class QueryLimitsTest extends TestCase
         ));
         $response->assertJsonPath('data', null);
         $this->assertSame(['code' => 'query_too_complex', 'complexity' => $cost, 'max_complexity' => 5000], $this->extensions($this->limitError($response)));
+    }
+
+    /**
+     * Barème des listes imbriquées, gardé contre une mise à jour de graphql-php ou de Lighthouse : chaque relation sans
+     * pagination compte ses sous-champs pour 10 éléments (QueryCost::LIST_SIZE), une page de séries les multiplie par
+     * `first`, et le coût est exact jusqu'à la limite comprise. Lignes d'une série : 1 + 10 × 1 = 11 ; séries de ces
+     * lignes : 1 + 10 × 11 = 111 ; lignes de ces séries : 1 111 ; `node` et `edges` ajoutent 1 chacun.
+     *
+     * @return array<string, array{string, int}>
+     */
+    public static function nestedListQueries(): array
+    {
+        return [
+            'lignes de 3 séries' => ['{ materials(first: 3) { edges { node { lines { name } } } } }', 1 + 3 * (11 + 2)],
+            'séries des lignes de 3 séries' => ['{ materials(first: 3) { edges { node { lines { materials { name } } } } } }', 1 + 3 * (111 + 2)],
+            'lignes des séries des lignes de 3 séries' => ['{ materials(first: 3) { edges { node { lines { materials { lines { name } } } } } } }', 1 + 3 * (1111 + 2)],
+            'même requête pour 4 séries, au plus près de la limite' => ['{ materials(first: 4) { edges { node { lines { materials { lines { name } } } } } } }', 1 + 4 * (1111 + 2)],
+        ];
+    }
+
+    #[DataProvider('nestedListQueries')]
+    public function test_nested_lists_multiply_their_children_up_to_the_limit(string $query, int $cost): void
+    {
+        $this->graphQL($query)->assertGraphQLErrorFree();
+
+        $this->assertSame($cost, $this->complexity);
+        $this->assertLessThanOrEqual(config('lighthouse.security.max_query_complexity'), $cost);
+    }
+
+    /**
+     * Juste au-dessus de la limite, le dernier niveau est encore compté en entier : 5 séries valent 1 + 5 × 1 113 = 5 566
+     * points. Avec un niveau de séries de plus, les sous-champs de `materials` dépassent la limite à eux seuls (11 113) :
+     * la requête est refusée avec ce coût dès `first: 1`, sans qu'aucune requête SQL ne parte.
+     */
+    public function test_nested_lists_just_over_the_limit_and_one_level_deeper_are_refused(): void
+    {
+        $over = $this->graphQL('{ materials(first: 5) { edges { node { lines { materials { lines { name } } } } } } }');
+        $this->assertSame(['code' => 'query_too_complex', 'complexity' => 1 + 5 * (1111 + 2), 'max_complexity' => 5000], $this->extensions($this->limitError($over)));
+
+        DB::enableQueryLog();
+        $deeper = $this->graphQL('{ materials(first: 1) { edges { node { lines { materials { lines { materials { name } } } } } } } }');
+        $this->assertSame(['code' => 'query_too_complex', 'complexity' => 11111 + 2, 'max_complexity' => 5000], $this->extensions($this->limitError($deeper)));
+        $this->assertSame([], array_filter(
+            array_column(DB::getQueryLog(), 'query'),
+            fn (string $sql) => preg_match('/from "(lines|materials)"/', $sql) === 1,
+        ));
+    }
+
+    /**
+     * Requêtes persistées (`lighthouse.persisted_queries`, empreinte SHA-256 dans `extensions.persistedQuery`) : rejouée
+     * par son empreinte seule, une requête passe par les mêmes limites ; une empreinte qui n'est pas un SHA-256 en
+     * hexadécimal est refusée comme une empreinte inconnue.
+     */
+    public function test_persisted_queries_are_held_to_the_same_limits(): void
+    {
+        $persisted = fn (string $hash): array => ['extensions' => ['persistedQuery' => ['version' => 1, 'sha256Hash' => $hash]]];
+        $abusive = '{ lines(first: 100) { data { sheet { names { name } } } } }';
+        $legitimate = '{ lines(first: 2) { data { slug name } } }';
+
+        $this->postGraphQL($persisted(hash('sha256', $abusive)))->assertJsonPath('errors.0.extensions.code', 'PERSISTED_QUERY_NOT_FOUND');
+
+        $this->graphQL($legitimate)->assertGraphQLErrorFree();
+        $this->postGraphQL($persisted(hash('sha256', $legitimate)))->assertGraphQLErrorFree();
+        $this->assertSame(1 + 2 * 3, $this->complexity);
+
+        $this->limitError($this->graphQL($abusive));
+        $replayed = $this->postGraphQL($persisted(hash('sha256', $abusive)));
+        $replayed->assertJsonPath('data', null);
+        $this->assertSame(['code' => 'query_too_complex', 'complexity' => 25301, 'max_complexity' => 5000], $this->extensions($this->limitError($replayed)));
+
+        $this->postGraphQL($persisted('../'.hash('sha256', $legitimate)))->assertJsonPath('errors.0.extensions.code', 'PERSISTED_QUERY_NOT_FOUND');
     }
 
     public function test_the_refusal_says_what_to_change_in_english_by_default(): void
@@ -162,6 +244,11 @@ class QueryLimitsTest extends TestCase
     {
         $this->graphQL('{ lines { data { unknown_field } } }')
             ->assertGraphQLErrorMessage('Cannot query field "unknown_field" on type "Line".');
+
+        // Le coût n'est calculé que pour un document valide : une requête trop coûteuse qui a une autre erreur de
+        // validation ne reçoit que celle-ci, et elle n'est pas exécutée non plus.
+        $errors = (array) $this->graphQL('{ lines(first: 100) { data { unknown_field sheet { names { name } } } } }')->json('errors');
+        $this->assertSame(['Cannot query field "unknown_field" on type "Line".'], array_column($errors, 'message'));
     }
 
     public function test_cost_model(): void

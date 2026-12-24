@@ -1,0 +1,9 @@
+[Unit]
+Description=VFF - envoi quotidien des journaux hors du serveur
+
+[Timer]
+OnCalendar=*-*-* 04:40:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

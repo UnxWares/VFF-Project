@@ -29,6 +29,7 @@ class ScheduleTest extends TestCase
             'vff:prune-audit-events' => ['45 5 * * *', 'model:prune', true],
             'vff:prune-notifications' => ['50 5 * * *', 'model:prune', true],
             'vff:prune-error-reports' => ['55 5 * * *', 'model:prune', true],
+            'vff:prune-trusted-devices' => ['57 5 * * *', 'model:prune', true],
             'vff:commons-cache-prune' => ['20 * * * *', 'vff:commons-cache-prune', true],
             'vff:commons-allowlist' => ['*/10 * * * *', 'vff:commons-allowlist --refresh', true],
             'vff:refresh-stale-figures' => ['*/10 * * * *', 'vff:refresh-stale-figures', true],

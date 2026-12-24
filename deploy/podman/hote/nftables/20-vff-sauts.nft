@@ -1,0 +1,6 @@
+#!/usr/sbin/nft -f
+# Sauts de la table de base vers les chaînes de VFF (10-vff-chaines.nft). Chargé une seule fois : au démarrage
+# (après la création de la table filtre par /etc/nftables.conf), ou à chaud par installer-hote.sh seulement si
+# les sauts manquent (sinon ils seraient doublés).
+add rule inet filtre entree jump vff_entree
+add rule inet filtre transfert jump vff_transfert

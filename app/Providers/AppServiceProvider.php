@@ -24,6 +24,8 @@ use App\Services\Api\MediaQuery;
 use App\Services\Api\PublicApiRateLimit;
 use App\Services\Api\StationDirectoryQuery;
 use App\Services\Api\StationEventQuery;
+use App\Services\Auth\TwoFactor\TrustedDevices;
+use App\Services\Auth\TwoFactor\TwoFactorAttempts;
 use App\Services\Contributions\ContributionLimits;
 use App\Services\Reputation\ReputationLevels;
 use App\Services\TrackLayout\OsmTrackLayoutSource;
@@ -36,6 +38,7 @@ use App\Support\DatabaseGuard;
 use App\Support\SourceRights;
 use Dedoc\Scramble\Scramble;
 use Dedoc\Scramble\Support\OperationExtensions\ParameterExtractor\FormRequestParametersExtractor;
+use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Events\ConnectionEstablished;
 use Illuminate\Http\Request;
@@ -114,6 +117,15 @@ class AppServiceProvider extends ServiceProvider
             fn ($token, bool $isValid): bool => $isValid && ! ($token->tokenable instanceof User && $token->tokenable->isSuspended()),
         );
 
+        // Mot de passe réinitialisé (lien reçu par courriel) : appareils de confiance oubliés et blocage de la
+        // saisie des codes levé. Celui qui connaissait l'ancien mot de passe ne peut plus en profiter.
+        Event::listen(PasswordReset::class, function (PasswordReset $event): void {
+            if ($event->user instanceof User) {
+                TrustedDevices::forgetAll($event->user);
+                app(TwoFactorAttempts::class)->reset($event->user);
+            }
+        });
+
         $this->configureRateLimiting();
 
         if ($this->app->environment('production')) {
@@ -141,6 +153,9 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('auth-login-ip', fn (Request $request): Limit => Limit::perMinute(20)->by('login-ip:'.$request->ip()));
         RateLimiter::for('auth-register-ip', fn (Request $request): Limit => Limit::perHour(10)->by('register-ip:'.$request->ip()));
         RateLimiter::for('auth-password-ip', fn (Request $request): Limit => Limit::perHour(20)->by('password-ip:'.$request->ip()));
+        // Codes de double authentification envoyés depuis une même adresse IP (en plus de la limite par compte,
+        // TwoFactorAttempts) : un code se saisit en quelques secondes, 10 essais par minute suffisent.
+        RateLimiter::for('auth-two-factor-ip', fn (Request $request): Limit => Limit::perMinute(10)->by('two-factor-ip:'.$request->ip()));
 
         // Rapports de violation de la CSP (CspReportController), envoyés par les navigateurs : par adresse IP.
         RateLimiter::for('csp-reports', fn (Request $request): Limit => Limit::perMinute(max(1, (int) config('csp.reports_per_minute', 30)))

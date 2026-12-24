@@ -114,4 +114,21 @@ return [
 
     'password_timeout' => 10800,
 
+    /*
+    |--------------------------------------------------------------------------
+    | Double authentification (App\Services\Auth\TwoFactor)
+    |--------------------------------------------------------------------------
+    |
+    | `required_roles` : rôles (App\Enums\UserRole : validator, admin) pour lesquels la double
+    | authentification est OBLIGATOIRE pour agir : relire, administrer (pages /validate, mutation GraphQL
+    | de relecture), créer un jeton d'API. Vide par défaut : décision du 24/12/2026, elle reste facultative
+    | pour tous, rôles privilégiés compris, et leur est proposée sur le profil. Pour l'imposer :
+    | TWO_FACTOR_REQUIRED_ROLES=validator,admin (une valeur inconnue est ignorée).
+    |
+    */
+
+    'two_factor' => [
+        'required_roles' => array_values(array_filter(array_map('trim', explode(',', (string) env('TWO_FACTOR_REQUIRED_ROLES', ''))))),
+    ],
+
 ];

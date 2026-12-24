@@ -54,7 +54,7 @@ class MakeAdmin extends Command
 
     private function promote(User $user, AuditLog $audit): int
     {
-        if ($user->isAdmin()) {
+        if ($user->hasAdminRole()) {
             $this->info(sprintf('Le compte n° %d est déjà administrateur : rien à faire.', $user->id));
 
             return self::SUCCESS;
@@ -79,6 +79,7 @@ class MakeAdmin extends Command
         });
 
         $this->info(sprintf('Le compte n° %d est maintenant administrateur.', $user->id));
+        $this->twoFactorReminder($user);
 
         return self::SUCCESS;
     }
@@ -124,7 +125,22 @@ class MakeAdmin extends Command
         });
 
         $this->info(sprintf('Compte administrateur n° %d créé. Connectez-vous sur le site avec cette adresse.', $user->id));
+        $this->twoFactorReminder($user);
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Double authentification : obligatoire pour administrer si le réglage l'impose (auth.two_factor.required_roles),
+     * recommandée sinon. Rappel tant qu'elle n'est pas active.
+     */
+    private function twoFactorReminder(User $user): void
+    {
+        if ($user->hasTwoFactorEnabled()) {
+            return;
+        }
+        $this->line($user->requiresTwoFactor()
+            ? 'Double authentification obligatoire pour administrer : activez-la à la première connexion (Profil, puis « Double authentification »).'
+            : 'Double authentification recommandée : activez-la à la première connexion (Profil, puis « Double authentification »).');
     }
 }

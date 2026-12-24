@@ -15,6 +15,7 @@
      *   tokens: { id: number, name: string, contribute: boolean, created_at: string|null, last_used_at: string|null, expires_at: string|null, expired: boolean, expires_soon: boolean }[],
      *   profile: 'member'|'partner', per_minute: number, anonymous_per_minute: number,
      *   max_tokens: number, lifetime_days: number, can_create: boolean, suspended: boolean,
+     *   two_factor_required?: boolean,
      *   new_token: { id: number, plain: string }|null
      * } }}
      */
@@ -42,7 +43,9 @@
             ? null
             : access.suspended
               ? $i18n.t('api_tokens.blocked_suspended')
-              : $i18n.t('api_tokens.blocked_max', { max: access.max_tokens }),
+              : access.two_factor_required
+                ? $i18n.t('api_tokens.blocked_two_factor')
+                : $i18n.t('api_tokens.blocked_max', { max: access.max_tokens }),
     );
 
     function create(e) {
@@ -280,7 +283,14 @@
                 </p>
             </div>
             {#if blockedReason}
-                <p id="token-blocked" class="note">{blockedReason}</p>
+                <p id="token-blocked" class="note">
+                    {blockedReason}
+                    {#if access.two_factor_required && !access.suspended}
+                        <Link href="/profile/two-factor"
+                            >{$i18n.t('api_tokens.two_factor_link')}</Link
+                        >
+                    {/if}
+                </p>
             {/if}
             <div>
                 <button
