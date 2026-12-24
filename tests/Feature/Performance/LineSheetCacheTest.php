@@ -7,10 +7,12 @@ use App\Services\LinePhases;
 use App\Services\LineStations;
 use App\Services\LineStats;
 use App\Support\LineDataSignature;
+use Illuminate\Cache\Events\CacheHit;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Support\BuildsRailNetwork;
 use Tests\TestCase;
@@ -108,7 +110,7 @@ class LineSheetCacheTest extends TestCase
         $this->assertSame(1, $this->hits($q1, 'CREATE TEMP TABLE tmp_line_portions'));
         $this->assertSame(0, $this->hits($q2, 'CREATE TEMP TABLE tmp_line_portions'), 'second appel : rien de recalculé');
 
-        // Le calcul du jour reste fait à chaque appel : seule la lecture en base est gardée.
+        // Le calcul dépend du jour : son résultat est gardé pour ce jour-là.
         Cache::flush();
         $this->assertSame(LinePhases::forLine($this->line->fresh(), '1990-01-01'), LinePhases::forLine($this->line->fresh(), '1990-01-01'));
 
@@ -263,5 +265,25 @@ class LineSheetCacheTest extends TestCase
         $this->travel(1)->days();
         [, $q6] = $read();
         $this->assertSame(1, $computed($q6), 'jour suivant');
+    }
+
+    public function test_the_phases_of_the_day_are_kept_without_reading_the_inputs_again(): void
+    {
+        $first = LinePhases::forLine($this->line->fresh(), '2026-11-21');
+        $hits = [];
+        Event::listen(CacheHit::class, function (CacheHit $event) use (&$hits): void {
+            $hits[] = $event->key;
+        });
+        $phases = fn (bool $ofTheDay): int => count(array_filter($hits,
+            fn (string $key): bool => str_starts_with($key, 'line-phases:') && str_contains($key, ':day:') === $ofTheDay));
+
+        // Même jour : le résultat est relu, sans relire les lectures (630 Ko pour Paris - Marseille) ni refaire le calcul.
+        $this->assertSame($first, LinePhases::forLine($this->line->fresh(), '2026-11-21'));
+        $this->assertSame([1, 0], [$phases(true), $phases(false)]);
+
+        // Autre jour : calcul refait sur les lectures gardées.
+        $hits = [];
+        LinePhases::forLine($this->line->fresh(), '2026-11-22');
+        $this->assertSame([0, 1], [$phases(true), $phases(false)]);
     }
 }

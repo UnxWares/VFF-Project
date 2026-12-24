@@ -637,29 +637,51 @@ final class LinePhases
      * `version` : empreinte (12 caractères hexadécimaux) des lectures dont viennent les portions et leur
      * ordre ; elle change avec elles. La page web la met dans l'adresse du tracé (portions()).
      *
+     * Le résultat du jour est gardé en cache sous la clé des lectures, le jour et l'empreinte du code qui le calcule
+     * (codeVersion) : relire les lectures (630 Ko pour Paris - Marseille) et refaire le calcul coûtait 40 ms à chaque
+     * fiche, relire le résultat 4 ms (mesures en production du 24/12/2026).
+     *
      * @return array{portions: list<array>, phases: list<array>, best: ?int, used_events: list<int>, decades: list<array>, unexplained: list<array>, version: string}
      */
     public static function forLine(object $line, ?string $today = null): array
     {
         $today ??= now()->toDateString();
-        ['key' => $key, 'inputs' => $in] = self::cachedInputs($line);
-        $version = self::version($key);
-        if ($in === null) {
-            return ['portions' => [], 'phases' => [], 'best' => null, 'used_events' => [], 'decades' => [], 'unexplained' => [], 'version' => $version];
-        }
-        $portions = $in['portions'];
+        $key = self::inputsKey($line);
 
-        $result = self::compute($in['eras'], $portions, $in['events'], $in['cover'], $in['adjacency'], $today, $in['near'], $in['adjacency_loose']);
+        /** @var array{portions: list<array>, phases: list<array>, best: ?int, used_events: list<int>, decades: list<array>, unexplained: list<array>, version: string} $result */
+        $result = Cache::remember("{$key}:day:".self::codeVersion().":{$today}", self::CACHE_TTL, function () use ($line, $key, $today): array {
+            $in = self::cachedInputs($line, $key)['inputs'];
+            $version = self::version($key);
+            if ($in === null) {
+                return ['portions' => [], 'phases' => [], 'best' => null, 'used_events' => [], 'decades' => [], 'unexplained' => [], 'version' => $version];
+            }
+            $portions = $in['portions'];
 
-        return [
-            'portions' => self::publicPortions($portions),
-            'version' => $version,
-            'phases' => $result['phases'],
-            'best' => $result['best'],
-            'used_events' => $result['used_events'],
-            'decades' => $result['decades'],
-            'unexplained' => $result['unexplained'],
-        ];
+            $result = self::compute($in['eras'], $portions, $in['events'], $in['cover'], $in['adjacency'], $today, $in['near'], $in['adjacency_loose']);
+
+            return [
+                'portions' => self::publicPortions($portions),
+                'version' => $version,
+                'phases' => $result['phases'],
+                'best' => $result['best'],
+                'used_events' => $result['used_events'],
+                'decades' => $result['decades'],
+                'unexplained' => $result['unexplained'],
+            ];
+        });
+
+        return $result;
+    }
+
+    /**
+     * Empreinte du code du calcul des phases (cette classe et EraTimeline, dont il lit les priorités des sources) :
+     * un résultat gardé par une version précédente du code n'est jamais relu après un déploiement.
+     */
+    private static function codeVersion(): string
+    {
+        static $version = null;
+
+        return $version ??= substr(md5((string) hash_file('xxh3', __FILE__).(string) hash_file('xxh3', (string) (new \ReflectionClass(EraTimeline::class))->getFileName())), 0, 12);
     }
 
     /**
@@ -671,7 +693,7 @@ final class LinePhases
      */
     public static function portions(object $line): array
     {
-        ['key' => $key, 'inputs' => $in] = self::cachedInputs($line);
+        ['key' => $key, 'inputs' => $in] = self::cachedInputs($line, self::inputsKey($line));
 
         return ['version' => self::version($key), 'portions' => $in === null ? [] : self::publicPortions($in['portions'])];
     }
@@ -679,16 +701,20 @@ final class LinePhases
     /**
      * Lectures et calculs géographiques (100 à 330 ms sur une LGV) gardés en cache tant que les tronçons,
      * les événements, la ligne et les ères ne changent pas (LineDataSignature). Le calcul des phases
-     * lui-même dépend du jour : forLine() le refait à chaque appel.
+     * lui-même dépend du jour : forLine() garde son résultat sous la même clé, plus le jour.
      *
      * @return array{key: string, inputs: array<string, mixed>|null}
      */
-    private static function cachedInputs(object $line): array
+    private static function cachedInputs(object $line, string $key): array
     {
-        $key = 'line-phases:'.$line->id.':'.LineDataSignature::segmentsEventsAndEras((int) $line->id)
-            .':'.md5(((bool) ($line->is_lgv ?? false) ? '1' : '0').'|'.($line->name ?? ''));
-
         return ['key' => $key, 'inputs' => Cache::remember($key, self::CACHE_TTL, fn (): ?array => self::inputs($line))];
+    }
+
+    /** Clé des lectures de la ligne : la signature de ses données, son classement LGV et son nom. */
+    private static function inputsKey(object $line): string
+    {
+        return 'line-phases:'.$line->id.':'.LineDataSignature::segmentsEventsAndEras((int) $line->id)
+            .':'.md5(((bool) ($line->is_lgv ?? false) ? '1' : '0').'|'.($line->name ?? ''));
     }
 
     /** Empreinte courte d'une clé de cache des lectures (12 caractères hexadécimaux). */
