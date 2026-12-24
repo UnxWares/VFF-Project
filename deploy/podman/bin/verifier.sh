@@ -205,9 +205,13 @@ if [[ "$BANNIR" == 1 ]]; then
     c="$(https_par "$IPV4_LOCALE" -o /dev/null -w '%{http_code}' -m 6 "https://$HOTE/up")"
     [[ "$c" == 000 || "$c" == 403 ]] && ok "adresse bannie bloquée (HTTP $c)" || ko "adresse bannie servie (HTTP $c)"
     cscli decisions delete --ip "$IPV4_LOCALE" >/dev/null
-    sleep 12
-    c="$(https_par "$IPV4_LOCALE" -o /dev/null -w '%{http_code}' "https://$HOTE/up")"
-    [[ "$c" == 200 ]] && ok "décision levée : de nouveau servie" || ko "après la levée : HTTP $c"
+    # Le bouncer de Traefik garde la décision en cache quelques minutes après sa levée : on attend jusqu'à 3 min.
+    for _ in $(seq 1 18); do
+        sleep 10
+        c="$(https_par "$IPV4_LOCALE" -o /dev/null -w '%{http_code}' -m 6 "https://$HOTE/up")"
+        [[ "$c" == 200 ]] && break
+    done
+    [[ "$c" == 200 ]] && ok "décision levée : de nouveau servie" || ko "après la levée (3 min) : HTTP $c"
 fi
 verifie "liste blanche centralisée vff-admin" cscli allowlists inspect vff-admin
 verifie "journal d'accès de Traefik lu par CrowdSec" bash -c "cscli metrics show acquisition 2>/dev/null | grep -q 'traefik/access.log'"
