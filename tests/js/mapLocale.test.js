@@ -108,6 +108,6 @@ describe('Textes de MapLibre traduits', () => {
             'Verschieben Sie die Karte mit zwei Fingern',
         );
         expect(locale['NavigationControl.ZoomIn']).toBe('Vergrößern');
-        expect(maplibregl.setWorkerUrl).toHaveBeenCalledWith('/worker.mjs');
+        expect(maplibregl.setWorkerUrl).toHaveBeenCalledWith('/worker.mjs?t=js');
     });
 });
