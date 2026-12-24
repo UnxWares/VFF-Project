@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Performance;
 
+use App\Services\LineChronicle;
 use App\Services\LinePhases;
 use App\Services\LineStations;
 use App\Services\LineStats;
@@ -189,5 +190,42 @@ class LineSheetCacheTest extends TestCase
         DB::update("UPDATE line_segments SET status = 'abandoned' WHERE line_id = ? AND era_id = ?", [$this->line->id, $this->currentEra->id]);
 
         $this->get($url)->assertOk()->assertInertia(fn (Assert $page) => $page->where('line.current_state', 'closed'));
+    }
+
+    public function test_era_lengths_of_the_sheet_are_cached_until_the_segments_change(): void
+    {
+        $url = '/lines/'.$this->line->slug;
+        $this->assertSame(1, $this->hits($this->pageQueries($url), 'AS heritage_all_km'));
+        $this->assertSame(0, $this->hits($this->pageQueries($url), 'AS heritage_all_km'), 'seconde visite : lues dans le cache');
+
+        DB::update('UPDATE line_segments SET length_meters = 30000 WHERE line_id = ? AND era_id = ?', [$this->line->id, $this->pastEra->id]);
+        $this->assertSame(1, $this->hits($this->pageQueries($url), 'AS heritage_all_km'), 'tronçon modifié : relues');
+    }
+
+    public function test_chronicle_positions_are_cached_until_events_or_stations_change(): void
+    {
+        $id = $this->line->id;
+        $event = (int) DB::table('line_events')->where('line_id', $id)->value('id');
+        // Portion sans PK, résolue sur le tracé près de Versailles : PK de la gare la plus proche.
+        DB::update("UPDATE line_events SET section_geom = ST_Multi(ST_GeomFromText('LINESTRING(2.14 48.81, 2.135 48.809)', 4326)) WHERE id = ?", [$event]);
+
+        [$first, $q1] = $this->measure(fn () => LineChronicle::pkHints($id));
+        [$second, $q2] = $this->measure(fn () => LineChronicle::pkHints($id));
+        $this->assertSame([$event => 17_000], $first);
+        $this->assertSame($first, $second);
+        $this->assertSame(1, $this->hits($q1, 'ST_PointOnSurface'));
+        $this->assertSame(0, $this->hits($q2, 'ST_PointOnSurface'), 'second appel : lu dans le cache');
+
+        // Gare rattachée à un autre PK : recalcul.
+        DB::update('UPDATE station_lines SET pk_m = 16500 WHERE station_id = ? AND line_id = ?', [$this->destination->id, $id]);
+        $this->assertSame([$event => 16_500], LineChronicle::pkHints($id));
+
+        // Gare déplacée près de l'autre bout : la plus proche change.
+        DB::update('UPDATE stations SET geom = ST_SetSRID(ST_MakePoint(2.33, 48.88), 4326) WHERE id = ?', [$this->destination->id]);
+        $this->assertSame([$event => 0], LineChronicle::pkHints($id));
+
+        // PK donné par la source de l'événement : il l'emporte.
+        DB::update('UPDATE line_events SET section_pk_start_m = 4200 WHERE id = ?', [$event]);
+        $this->assertSame([$event => 4200], LineChronicle::pkHints($id));
     }
 }

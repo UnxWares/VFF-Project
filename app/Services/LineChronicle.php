@@ -7,6 +7,8 @@ use App\Models\LineEvent;
 use App\Models\Media;
 use App\Support\EventText;
 use App\Support\FrenchGrammar;
+use App\Support\LineDataSignature;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -406,6 +408,44 @@ final class LineChronicle
         return $out;
     }
 
+    /** Durée de vie des positions gardées par pkHints() (s) : la signature des données lues les invalide avant. */
+    public const PK_HINTS_CACHE_TTL = 86_400;
+
+    /**
+     * Position approchée de chaque événement localisé le long de la ligne (rangement des portions) : PK de la
+     * source, sinon PK de la gare de la ligne la plus proche de sa portion. Événement id → PK (m).
+     *
+     * Gardée en cache tant que les événements de la ligne, ses gares et leurs rattachements ne changent pas
+     * (LineDataSignature) : le point de chaque portion se calcule sur sa géométrie entière, 100 à 130 ms pour les
+     * 40 portions de Paris - Marseille (mesuré en production le 24/12/2026), moins de 3 ms pour la signature.
+     *
+     * @return array<int, int>
+     */
+    public static function pkHints(int $lineId): array
+    {
+        $key = "line-chronicle:pk-hints:{$lineId}:".LineDataSignature::of($lineId, ['events', 'station_lines', 'stations']);
+
+        return Cache::remember($key, self::PK_HINTS_CACHE_TTL, function () use ($lineId): array {
+            $pkHints = [];
+            // Point de la portion calculé une fois par événement (CTE matérialisée) : dans le tri, il était
+            // recalculé pour chaque gare candidate (100 ms sur la LGV Sud-Est, 20 ms ainsi).
+            foreach (DB::select('WITH e AS MATERIALIZED (
+                        SELECT id, line_id, section_pk_start_m, ST_PointOnSurface(section_geom) AS p FROM line_events
+                        WHERE line_id = ? AND (section_pk_start_m IS NOT NULL OR section_geom IS NOT NULL))
+                    SELECT e.id, COALESCE(e.section_pk_start_m, (
+                        SELECT sl.pk_m FROM station_lines sl JOIN stations s ON s.id = sl.station_id
+                        WHERE sl.line_id = e.line_id AND sl.pk_m IS NOT NULL
+                        ORDER BY s.geom <-> e.p LIMIT 1)) AS pk
+                    FROM e', [$lineId]) as $h) {
+                if ($h->pk !== null) {
+                    $pkHints[(int) $h->id] = (int) $h->pk;
+                }
+            }
+
+            return $pkHints;
+        });
+    }
+
     /**
      * Lecture en base : événements complets de la ligne, portée (LinePhases::events), images publiées
      * de chaque événement (`media`).
@@ -430,23 +470,7 @@ final class LineChronicle
             }
         }
         $scopes = LinePhases::events($line);
-        // Position approchée de chaque événement localisé le long de la ligne (rangement des portions) :
-        // PK de la source, sinon PK de la gare de la ligne la plus proche de sa portion.
-        $pkHints = [];
-        // Point de la portion calculé une fois par événement (CTE matérialisée) : dans le tri, il était
-        // recalculé pour chaque gare candidate (100 ms sur la LGV Sud-Est, 20 ms ainsi).
-        foreach (DB::select('WITH e AS MATERIALIZED (
-                    SELECT id, line_id, section_pk_start_m, ST_PointOnSurface(section_geom) AS p FROM line_events
-                    WHERE line_id = ? AND (section_pk_start_m IS NOT NULL OR section_geom IS NOT NULL))
-                SELECT e.id, COALESCE(e.section_pk_start_m, (
-                    SELECT sl.pk_m FROM station_lines sl JOIN stations s ON s.id = sl.station_id
-                    WHERE sl.line_id = e.line_id AND sl.pk_m IS NOT NULL
-                    ORDER BY s.geom <-> e.p LIMIT 1)) AS pk
-                FROM e', [$line->id]) as $h) {
-            if ($h->pk !== null) {
-                $pkHints[(int) $h->id] = (int) $h->pk;
-            }
-        }
+        $pkHints = self::pkHints((int) $line->id);
         $media = self::eventMedia((int) $line->id);
         $events = [];
         foreach (DB::select('SELECT id, type, event_date, date_precision, description, source, source_url, source_quote, confidence,
