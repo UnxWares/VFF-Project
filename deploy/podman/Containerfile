@@ -82,6 +82,7 @@ RUN install -d -o 82 -g 82 -m 0750 /app/storage \
     && chown 82:82 /app/storage \
     && chmod -R a+rX,go-w /app \
     && chmod 0755 /usr/local/bin/vff-entree \
+    && chmod -R a+rX,go-w /usr/local/etc/php /usr/local/etc/php-fpm.d /usr/local/lib/vff \
     && unlink /usr/local/etc/php-fpm.d/docker.conf
 USER 82:82
 # Configuration de PHP-FPM contrôlée sous l'utilisateur réel (en root, FPM exigerait une directive user).
@@ -95,5 +96,7 @@ RUN apk upgrade --no-cache && unlink /etc/nginx/conf.d/default.conf
 COPY deploy/podman/nginx/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/podman/nginx/vff.conf /etc/nginx/conf.d/vff.conf
 COPY deploy/podman/nginx/snippets/ /etc/nginx/snippets/
+# Configuration lisible par nginx (101) quel que soit le masque du dépôt cloné (027 sur le serveur).
+RUN chmod -R a+rX,go-w /etc/nginx
 COPY --from=app /app/public /app/public
 USER 101:101

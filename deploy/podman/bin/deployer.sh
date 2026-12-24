@@ -35,6 +35,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 exiger_root
+# Le masque des sessions root est 027 (login.defs) : le code cloné doit rester lisible par les conteneurs, qui en
+# montent des fichiers de configuration (PostgreSQL, Traefik) sous d'autres utilisateurs.
+umask 022
 
 valeur_pile() { [[ -f "$PILE_ENV" ]] && sed -n "s/^$1=//p" "$PILE_ENV" | tail -n 1; return 0; }
 
@@ -105,6 +108,7 @@ if [[ "$RETOUR" == 1 ]]; then
     podman image exists "localhost/vff-app:$precedente" || die "image localhost/vff-app:$precedente absente"
     etape "retour de $actuelle à $precedente"
     git -C "$CODE" checkout -q --detach "$precedente"
+    chmod -R a+rX,go-w "$CODE/deploy/podman"
     ecrire_pile_env "$precedente" "$actuelle" "$(valeur_pile VFF_ACME_RESOLVEUR)"
     ecrire_traefik "$(valeur_pile VFF_ACME_RESOLVEUR)"
     recreer_application
@@ -120,6 +124,7 @@ if [[ ! -d "$CODE/.git" ]]; then
 fi
 git -C "$CODE" fetch -q --prune origin
 git -C "$CODE" checkout -q --detach "$REF"
+chmod -R a+rX,go-w "$CODE/deploy/podman"
 VERSION="$(git -C "$CODE" rev-parse --short=12 HEAD)"
 info "commit $VERSION : $(git -C "$CODE" log -1 --format=%s | cut -c1-100)"
 [[ "$(cd "$CODE/deploy/podman" && pwd)" == "$PODMAN_DIR" ]] || avert "ce script ne vient pas de $CODE : relancer $CODE/deploy/podman/bin/deployer.sh pour utiliser la configuration de $VERSION"
@@ -261,6 +266,7 @@ if ! recreer_application || ! controle_site; then
     if [[ -n "$precedente" ]] && podman image exists "localhost/vff-app:$precedente"; then
         avert "échec : retour à $precedente"
         git -C "$CODE" checkout -q --detach "$precedente"
+        chmod -R a+rX,go-w "$CODE/deploy/podman"
         ecrire_pile_env "$precedente" "$VERSION" "$resolveur"
         recreer_application
         controle_site || true
