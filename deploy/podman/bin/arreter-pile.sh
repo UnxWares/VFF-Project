@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Arrête la pile Podman (vff-pile.service, ExecStop) après avoir fait enregistrer les deux Valkey sur disque : le
-# processus d'amorçage de leur image ne leur transmet pas le signal d'arrêt (« Permission denied », 24/12/2026), si bien
-# qu'ils étaient tués au bout du délai sans enregistrer, et le cache repartait vide (pages lentes) après un redémarrage.
+# Arrête la pile Podman (vff-pile.service, ExecStop) après avoir fait enregistrer les deux Valkey sur disque. Utile pour
+# un arrêt à la main (systemctl stop vff-pile) ; à l'extinction du serveur, systemd arrête aussi les conteneurs en
+# parallèle, et c'est Valkey, en PID 1 depuis le 24/12/2026 (compose.yaml), qui enregistre en recevant SIGTERM.
 set -uo pipefail
 for v in file cache; do
     c="vff-valkey-$v"

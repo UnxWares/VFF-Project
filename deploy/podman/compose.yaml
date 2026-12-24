@@ -107,7 +107,10 @@ services:
     user: "999:1000"
     mem_limit: 768m
     pids_limit: 64
-    command: ["valkey-server", "/run/secrets/vff_valkey_file_conf"]
+    # Valkey en PID 1, sans le tini de l'image : tini ne lui transmettait pas le signal d'arrêt (« Permission
+    # denied ») et Valkey était tué sans enregistrer. Valkey gère lui-même SIGTERM et ses processus fils.
+    entrypoint: ["valkey-server"]
+    command: ["/run/secrets/vff_valkey_file_conf"]
     secrets:
       - { source: vff_valkey_file_conf, uid: "999", gid: "1000", mode: "0400" }
     tmpfs:
@@ -127,7 +130,10 @@ services:
     user: "999:1000"
     mem_limit: 1800m
     pids_limit: 64
-    command: ["valkey-server", "/run/secrets/vff_valkey_cache_conf"]
+    # Valkey en PID 1, sans le tini de l'image : tini ne lui transmettait pas le signal d'arrêt (« Permission
+    # denied ») et Valkey était tué sans enregistrer. Valkey gère lui-même SIGTERM et ses processus fils.
+    entrypoint: ["valkey-server"]
+    command: ["/run/secrets/vff_valkey_cache_conf"]
     secrets:
       - { source: vff_valkey_cache_conf, uid: "999", gid: "1000", mode: "0400" }
     tmpfs:
